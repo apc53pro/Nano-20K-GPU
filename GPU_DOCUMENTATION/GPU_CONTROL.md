@@ -819,11 +819,22 @@ CPU-side:
   clipped on the CPU and ordered after the draws staged before it.
 - **Drawing state:** a clip rectangle (the record scissor, also used for
   binning), the depth function, and depth for 2D primitives.
+- **Binning (2026-12-01):** kind-4 triangles that span several tiles are
+  listed only in the tiles that pass the GPU's tile test (see
+  [Vertex triangle records](#vertex-triangle-records-kind-4-64-bytes)). In
+  DRIVE LAB frames this removes 16–19% of the kind-4 references, nearly all
+  of those that cover no pixel, and leaves every frame pixel-identical. It
+  costs the CPU about 100k more Thumb instructions per frame in binning.
 
 Its triangle setup is the binary32 setup with exact fallback described in
 [Preparing triangle records](#preparing-triangle-records). Its test replays a
 NARM program's commands through the firmware client and this repository's
-oracle, and compares the frames with independently computed images.
+oracle, and compares the frames with independently computed images. A
+binning test (`tests/gpu/check_draw_sdk_binning.py`) checks that no kind-4
+reference fails the GPU's tile test and that no covered tile loses its
+reference. The replays need this branch's oracle, which speaks the
+firmware's protocol 0.3; an oracle built from `main` still reports 0.2, and
+the client then stops at `begin` with an invalid capability readback.
 
 `narm_gpu_try_present()` is exercised in the software model. The board still
 has intermittent failures with that path. While such a swap is pending,
@@ -1565,9 +1576,17 @@ Hosts use the existing fence and fault status to observe completion because
 setup time varies with the depth gradients and tile coverage.
 
 A tile reference whose window cannot contain a covered pixel center is
-rejected without rasterizing. List a vertex triangle in the tiles its bounds
-cover, clipped to the viewport; an exact CPU tile test is unnecessary. Use
-a prepared kind-0 record for a Gouraud or textured triangle.
+rejected without rasterizing. Listing a vertex triangle in every tile its
+bounds cover, clipped to the viewport, is therefore correct, but each
+rejected reference still costs its list entry, a record fetch and the start
+of setup. A diagonal sliver's bounds can cover the whole screen. A CPU can
+list it only in tiles that pass the same test: with edges
+`E = A*x + B*y + C` positive inside, from the Q4 vertices and the sign of the
+area, keep a tile when every edge, at the tile window's pixel center where
+that edge is largest, is not negative. The test is conservative, so it never
+drops a tile the GPU draws in. The NARM draw SDK does this for vertex
+triangles that span more than one tile. Use a prepared kind-0 record for a
+Gouraud or textured triangle.
 
 ### Preparing triangle records
 

@@ -470,9 +470,13 @@ local_index = 32*(y%32) + x%32
 
 The CPU builds a 300-entry tile table. Each entry points to an ordered list of
 primitive-record addresses; each primitive occurrence appears in every tile
-that can contain its coverage. Conservative bounding-box binning is the
-current CPU implementation. Rasterization applies the exact coverage/scissor
-test within those bins.
+that can contain its coverage. The NARM draw SDK bins conservatively: each
+record by its bounding box, except triangles spanning several tiles, which it
+keeps only in the tiles where every edge, at the tile window's pixel centre
+where that edge is largest, is not negative. That is the GPU's own tile test
+for kind-4 triangles (section 6); for prepared kind-0 triangles it uses the
+record's edge words. Rasterization applies the exact coverage/scissor test
+within those bins.
 
 A pass identifies physical color target 0 or 1, independent color/depth
 `LOAD` or `CLEAR` operations, a depth `STORE` or `DISCARD` operation, clear
