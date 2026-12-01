@@ -61,12 +61,11 @@ module nano_gpu_core #(
         S_COPY_WRITE_DATA=59, S_COPY_WRITE_DONE=60,
         S_FAULT=61, S_RECOVER=62,
         S_UPLOAD_STAGE_LOW=63, S_UPLOAD_STAGE_HIGH=64,
-        S_UPLOAD_RAM_LOW=65, S_UPLOAD_RAM_HIGH=66, S_COPY_CLIP=67,
-        S_COPY_FETCH_REQ=68, S_COPY_FETCH_WAIT=69, S_COPY_CLIP_CHECK=70,
+        S_UPLOAD_RAM_LOW=65, S_UPLOAD_RAM_HIGH=66,
         S_UPLOAD_STAGE_MASK=71, S_UPLOAD_RAM_MASK=72,
         S_UPLOAD_HEADER_REQ=73, S_UPLOAD_HEADER_WAIT=74,
         S_UPLOAD_CODE=75, S_UPLOAD_CODE_REQ=76, S_UPLOAD_CODE_WAIT=77,
-        S_COPY_INIT_PREP=78, S_SETUP=79, S_COPY_CLIP_CMP=80;
+        S_COPY_INIT_PREP=78, S_SETUP=79;
     reg [7:0] state /*verilator public_flat_rd*/;
     reg initialized, front_id, sealed, depth_valid, pass_active, copy_active;
     // Overlapped PRESENT. The command is accepted at once and its target
@@ -323,22 +322,15 @@ module nano_gpu_core #(
     reg [22:0] copy_base, copy_pitch;
     reg [10:0] copy_image_width, copy_image_height;
     reg [22:0] copy_source_row, copy_destination_row;
-    reg signed [32:0] copy_low, copy_high;
-    reg [3:0] copy_setup_step;
-    wire copy_clip_minimum = copy_setup_step==3 || copy_setup_step==4 ||
-        copy_setup_step==10 || copy_setup_step==11;
-    wire signed [32:0] copy_raw_coordinate = {packet_word[31],packet_word};
-    reg signed [32:0] copy_clip_left, copy_clip_right, copy_clip_bound;
-    wire signed [32:0] copy_clip_candidate = copy_clip_left - copy_clip_right;
-    // The candidate is registered before it is compared: one subtract and one
-    // compare per clock, one extra clock per interval step.
-    reg signed [32:0] copy_clip_held;
-    wire copy_clip_less = copy_clip_held < copy_clip_bound;
-    wire copy_clip_equal = copy_clip_held == copy_clip_bound;
-    wire copy_clip_better = copy_clip_minimum ? copy_clip_less :
-        !(copy_clip_less || copy_clip_equal);
+    // The host clips. Capture keeps the low bits of each coordinate and size
+    // and flags any value too large for them; a nonempty copy must then lie
+    // entirely inside its source and the 640x480 destination (fault 4).
+    // Zero-area copies remain no-ops, whatever their coordinates.
+    reg copy_range_bad, copy_empty;
     reg [10:0] copy_count_x, copy_count_y, copy_row_number;
-    reg [10:0] copy_address_steps, copy_extent_steps;
+    reg [10:0] copy_address_steps;
+    // Row walker: base + steps*pitch. A heap source walks its full height to
+    // check the extent and latches the first copied row on the way.
     reg [23:0] copy_extent_address;
     // Burst row copy. Each row is read as whole 32-bit source words in bursts
     // of up to 16, realigned on arrival into destination-aligned words held
@@ -374,13 +366,22 @@ module nano_gpu_core #(
     wire copy_low_valid = copy_low_pixel < {1'b0,copy_count_x};
     wire copy_high_valid = (copy_low_pixel + 12'd1) < {1'b0,copy_count_x};
 
-    // These bounded origins are retained only after complete signed clipping.
-    // Raw coordinates/extents remain in the owned native packet bank and are
-    // re-read when setup needs them, including INT32_MIN/MAX cases.
+    // Origins and sizes as captured; copy_range_bad covers any value that
+    // does not fit these widths.
     reg [10:0] copy_first_source_x, copy_first_source_y;
     reg [9:0] copy_first_destination_x;
     reg [8:0] copy_first_destination_y;
+    wire [11:0] copy_source_end_x = {1'b0,copy_first_source_x} + {1'b0,copy_count_x};
+    wire [11:0] copy_source_end_y = {1'b0,copy_first_source_y} + {1'b0,copy_count_y};
+    wire [11:0] copy_destination_end_x = {2'b0,copy_first_destination_x} + {1'b0,copy_count_x};
+    wire [11:0] copy_destination_end_y = {3'b0,copy_first_destination_y} + {1'b0,copy_count_y};
+    wire copy_outside = copy_range_bad ||
+        copy_source_end_x > {1'b0,copy_image_width} || copy_source_end_y > {1'b0,copy_image_height} ||
+        copy_destination_end_x > 12'd640 || copy_destination_end_y > 12'd480;
     wire [10:0] copy_source_start_y = copy_first_source_y + copy_row_number;
+    // A heap source walks its whole height (extent check); a framebuffer
+    // source stops at the first copied row.
+    wire [10:0] copy_walk_limit = copy_source_kind ? copy_image_height : copy_source_start_y;
     wire copy_should_reverse = !copy_source_kind && copy_source_id==copy_target_id &&
         {2'd0,copy_first_destination_y}>copy_first_source_y;
     wire [8:0] copy_last_destination_y = copy_first_destination_y + copy_count_y - 11'd1;
@@ -393,19 +394,6 @@ module nano_gpu_core #(
     wire [21:0] pass_reference_total = {1'b0,references_seen} + {1'b0,reference_count};
 
     integer i;
-    function automatic [5:0] copy_parameter_offset(input [3:0] step);
-        begin
-            case(step)
-            0: copy_parameter_offset=28; // requested width
-            1,3,5: copy_parameter_offset=12; // source X
-            2,4,6: copy_parameter_offset=20; // destination X
-            7: copy_parameter_offset=32; // requested height
-            8,10,12: copy_parameter_offset=16; // source Y
-            9,11,13: copy_parameter_offset=24; // destination Y
-            default: copy_parameter_offset=0;
-            endcase
-        end
-    endfunction
     function automatic [22:0] color_base(input id);
         color_base = id ? COLOR_BYTES : 23'd0;
     endfunction
@@ -500,17 +488,6 @@ module nano_gpu_core #(
             else begin row<=row+1; transfer_depth<=!xfer_color; end
         end
     endtask
-    // After a COPY clip step: check an axis, finish setup or fetch the next word.
-    task automatic copy_clip_next;
-        begin
-            if(copy_setup_step==4 || copy_setup_step==11) state<=S_COPY_CLIP_CHECK;
-            else if(copy_setup_step==13) state<=S_COPY_INIT_PREP;
-            else begin
-                copy_setup_step<=copy_setup_step+1;
-                capture_index<=copy_parameter_offset(copy_setup_step+4'd1); state<=S_COPY_FETCH_REQ;
-            end
-        end
-    endtask
     task automatic next_tile;
         begin
             // The pass completes once its last tile stores have reached SDRAM.
@@ -523,19 +500,6 @@ module nano_gpu_core #(
             end
         end
     endtask
-
-    // COPY setup is off the fragment path. Each candidate reuses one signed
-    // subtract/compare datapath and one raw word fetched from native packet RAM.
-    always @* begin
-        copy_clip_left=0; copy_clip_right=copy_raw_coordinate; copy_clip_bound=copy_low;
-        case(copy_setup_step)
-        3: begin copy_clip_left=$signed({22'd0,copy_image_width}); copy_clip_bound=copy_high; end
-        4: begin copy_clip_left=33'sd640; copy_clip_bound=copy_high; end
-        10: begin copy_clip_left=$signed({22'd0,copy_image_height}); copy_clip_bound=copy_high; end
-        11: begin copy_clip_left=33'sd480; copy_clip_bound=copy_high; end
-        default: begin end
-        endcase
-    end
 
     always @* begin
         status_snapshot=0; capabilities=0;
@@ -608,7 +572,7 @@ module nano_gpu_core #(
             mem_w_valid[3]=1; mem_w_data[3*32 +:32]=boot_address>=DEPTH_BASE ? 32'h00ffffff : 0;
             mem_w_strb[3*4 +:4]=15;
         end
-        S_CAPTURE_REQ,S_COPY_FETCH_REQ: begin payload_req=1; payload_offset={4'd0,capture_index}; end
+        S_CAPTURE_REQ: begin payload_req=1; payload_offset={4'd0,capture_index}; end
         S_UPLOAD_CMD: begin
             mem_cmd_valid[1]=1; mem_cmd_write[1]=1;
             mem_cmd_addr[23 +:23]=upload_current[22:0]&23'h7ffffc; mem_cmd_words[5 +:5]=upload_words;
@@ -786,7 +750,7 @@ module nano_gpu_core #(
             renderer_reset<=0; host_abort<=0; host_cmd_pop<=0; tex_flush<=0; pending_memory<=0;
             mem3_outstanding<=0; mem5_outstanding<=0;
             capture_index<=0; capture_length<=0;
-            packet_word<=0; capture_invalid<=0; copy_command_invalid<=0;
+            packet_word<=0; capture_invalid<=0; copy_command_invalid<=0; copy_range_bad<=0; copy_empty<=0;
             target_id<=1; clear_color_enable<=1; clear_depth_enable<=1; depth_discard<=0;
             skip_empty<=0; depth_keep<=0;
             clear_color<=0; clear_depth<=24'hffffff;
@@ -810,12 +774,11 @@ module nano_gpu_core #(
             copy_base<=0; copy_pitch<=0; copy_image_width<=0; copy_image_height<=0;
             copy_reverse<=0; copy_previous_valid<=0; copy_source_row<=0; copy_destination_row<=0;
             copy_destination_start_y_r<=0;
-            copy_low<=0; copy_high<=0; copy_setup_step<=0; copy_clip_held<=0;
             copy_first_source_x<=0; copy_first_source_y<=0;
             copy_first_destination_x<=0; copy_first_destination_y<=0;
             copy_count_x<=0; copy_count_y<=0; copy_row_number<=0;
             copy_word<=0; copy_burst_end<=0; copy_comp<=0; copy_prev<=0;
-            copy_address_steps<=0; copy_extent_steps<=0; copy_extent_address<=0;
+            copy_address_steps<=0; copy_extent_address<=0;
         end else begin
             cycle_counter<=cycle_counter+1;
             pixel_phase<=pixel_phase+1; video_pixel_ce<=pixel_tick;
@@ -892,6 +855,7 @@ module nano_gpu_core #(
                 end else if(initialized && !host_recovering && host_cmd_valid && !host_cmd_pop &&
                         (!present_wait || host_cmd_opcode==3)) begin
                     capture_index<=0; capture_invalid<=0; copy_command_invalid<=0;
+                    copy_range_bad<=0; copy_empty<=0;
                     case(host_cmd_opcode)
                     1,2: begin capture_length<=0; if(host_cmd_length!=0) raise_fault(2); else state<=S_EXECUTE; end
                     3: begin capture_length<=8; if(host_cmd_length<=8 || host_cmd_length>1024) raise_fault(2); else state<=S_CAPTURE_REQ; end
@@ -951,7 +915,24 @@ module nano_gpu_core #(
                             copy_target_id<=capture_word_data[0];
                             if(|capture_word_data[31:1]) copy_command_invalid<=1;
                         end
-                        7,8: if(capture_word_data[31]) copy_command_invalid<=1;
+                        // Origins and sizes keep their low bits; larger values make
+                        // a nonempty copy fault in S_COPY_VALIDATE.
+                        3: begin copy_first_source_x<=capture_word_data[10:0]; if(|capture_word_data[31:11]) copy_range_bad<=1; end
+                        4: begin copy_first_source_y<=capture_word_data[10:0]; if(|capture_word_data[31:11]) copy_range_bad<=1; end
+                        5: begin copy_first_destination_x<=capture_word_data[9:0]; if(|capture_word_data[31:10]) copy_range_bad<=1; end
+                        6: begin copy_first_destination_y<=capture_word_data[8:0]; if(|capture_word_data[31:9]) copy_range_bad<=1; end
+                        7: begin
+                            copy_count_x<=capture_word_data[10:0];
+                            if(capture_word_data[31]) copy_command_invalid<=1;
+                            if(|capture_word_data[30:11]) copy_range_bad<=1;
+                            if(capture_word_data==0) copy_empty<=1;
+                        end
+                        8: begin
+                            copy_count_y<=capture_word_data[10:0];
+                            if(capture_word_data[31]) copy_command_invalid<=1;
+                            if(|capture_word_data[30:11]) copy_range_bad<=1;
+                            if(capture_word_data==0) copy_empty<=1;
+                        end
                         9: begin
                             copy_base<=copy_source_kind ? capture_word_data[22:0] : color_base(copy_source_id);
                             if(copy_source_kind) begin
@@ -978,7 +959,7 @@ module nano_gpu_core #(
                             end else if(capture_word_data!=0) copy_command_invalid<=1;
                         end
                         13: if(capture_word_data!=0) copy_command_invalid<=1;
-                        default: begin end // coordinate words are re-fetched for setup
+                        default: begin end
                     endcase
                     default: begin end
                     endcase
@@ -1018,7 +999,7 @@ module nano_gpu_core #(
                     5: if(copy_command_invalid || copy_target_id==front_id || sealed) raise_fault(4);
                        else begin
                            copy_previous_valid<=color_valid[copy_target_id];
-                           copy_extent_steps<=0; copy_extent_address<=copy_source_kind ? {1'b0,copy_base} : 0;
+                           copy_extent_address<={1'b0,copy_base};
                            state<=S_COPY_VALIDATE;
                        end
                     default: raise_fault(2);
@@ -1266,71 +1247,36 @@ module nano_gpu_core #(
                 S_COPY_VALIDATE: begin
                     if(copy_source_kind && capture_invalid) raise_fault(3);
                     else if(!copy_source_kind && !color_valid[copy_source_id]) raise_fault(4);
-                    else if(copy_source_kind && copy_extent_steps<copy_image_height) begin
-                        copy_extent_address<=copy_extent_address+{1'b0,copy_pitch}; copy_extent_steps<=copy_extent_steps+1;
-                        if(copy_extent_address+{1'b0,copy_pitch}>24'h800000) raise_fault(3);
-                    end else begin
-                        copy_low<=0; copy_setup_step<=0;
-                        copy_address_steps<=0; copy_source_row<=copy_base; copy_row_number<=0;
-                        capture_index<=copy_parameter_offset(0); state<=S_COPY_FETCH_REQ;
-                    end
-                end
-                S_COPY_FETCH_REQ: state<=S_COPY_FETCH_WAIT;
-                S_COPY_FETCH_WAIT: if(payload_valid) begin
-                    packet_word<=capture_word_data;
-                    if(capture_index[1:0]==3) state<=S_COPY_CLIP;
-                    else begin capture_index<=capture_index+1; state<=S_COPY_FETCH_REQ; end
-                end
-                S_COPY_CLIP: begin
-                    // Clip X completely, retain bounded X origins/count, then
-                    // reuse the same signed interval for Y. No raw coordinate
-                    // narrowing occurs until that axis has a nonempty interval.
-                    case(copy_setup_step)
-                    0,7: begin copy_high<=copy_raw_coordinate; copy_low<=0; end
-                    1,2,3,4,8,9,10,11: copy_clip_held<=copy_clip_candidate;
-                    5: copy_first_source_x<=copy_raw_coordinate+copy_low;
-                    6: copy_first_destination_x<=copy_raw_coordinate+copy_low;
-                    12: copy_first_source_y<=copy_raw_coordinate+copy_low;
-                    13: copy_first_destination_y<=copy_raw_coordinate+copy_low;
-                    default: raise_fault(9);
-                    endcase
-                    case(copy_setup_step)
-                    1,2,3,4,8,9,10,11: state<=S_COPY_CLIP_CMP;
-                    default: copy_clip_next();
-                    endcase
-                end
-                S_COPY_CLIP_CMP: begin
-                    if(copy_clip_better) begin
-                        if(copy_clip_minimum) copy_high<=copy_clip_held;
-                        else copy_low<=copy_clip_held;
-                    end
-                    copy_clip_next();
-                end
-                S_COPY_CLIP_CHECK: begin
-                    if(copy_high<=copy_low) complete_command();
-                    else begin
-                        if(copy_setup_step==4) copy_count_x<=copy_high-copy_low;
-                        else copy_count_y<=copy_high-copy_low;
-                        copy_setup_step<=copy_setup_step+1;
-                        capture_index<=copy_parameter_offset(copy_setup_step+4'd1); state<=S_COPY_FETCH_REQ;
-                    end
+                    else if(!copy_empty && copy_outside) raise_fault(4);
+                    // An empty framebuffer copy is done; an empty heap copy
+                    // still walks its image for the extent check.
+                    else if(copy_empty && !copy_source_kind) complete_command();
+                    else begin copy_address_steps<=0; state<=S_COPY_INIT_PREP; end
                 end
                 S_COPY_INIT_PREP: begin
                     copy_reverse<=copy_should_reverse;
                     copy_destination_start_y_r<=copy_destination_start_y;
                     state<=S_COPY_INIT_ADDR;
                 end
+                // One walk serves both the heap extent check and the first
+                // source row: copy_extent_address = base + (steps-1)*pitch.
                 S_COPY_INIT_ADDR: begin
                     if(copy_address_steps==0) begin
                         copy_row_number<=copy_reverse ? copy_count_y-11'd1 : 0;
                         copy_destination_row<=color_base(copy_target_id)+{3'd0,copy_destination_start_pixel,1'b0};
                         copy_address_steps<=1;
-                    end else if(copy_address_steps-11'd1 < copy_source_start_y) begin
-                        copy_source_row<=copy_source_row+copy_pitch; copy_address_steps<=copy_address_steps+1;
                     end else begin
-                        copy_source_row<=copy_source_row+{11'd0,copy_first_source_x,1'b0};
-                        copy_word<=0; copy_comp<=0; copy_active<=1;
-                        color_valid[copy_target_id]<=0; state<=S_COPY_READ_CMD;
+                        if(copy_address_steps-11'd1 == copy_source_start_y)
+                            copy_source_row<=copy_extent_address[22:0]+{11'd0,copy_first_source_x,1'b0};
+                        if(copy_address_steps-11'd1 != copy_walk_limit) begin
+                            copy_extent_address<=copy_extent_address+{1'b0,copy_pitch};
+                            copy_address_steps<=copy_address_steps+1;
+                            if(copy_source_kind && copy_extent_address+{1'b0,copy_pitch}>24'h800000) raise_fault(3);
+                        end else if(copy_empty) complete_command();
+                        else begin
+                            copy_word<=0; copy_comp<=0; copy_active<=1;
+                            color_valid[copy_target_id]<=0; state<=S_COPY_READ_CMD;
+                        end
                     end
                 end
                 S_COPY_READ_CMD: if(mem_cmd_ready[5]) begin

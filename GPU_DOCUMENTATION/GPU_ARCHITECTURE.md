@@ -804,7 +804,7 @@ the input contract; this overview does not relax them.
 | Rectangle/pixel | Flat RGB | Unsupported | Constant D24 and scissor supported |
 | Line | Flat RGB | Unsupported | Constant D24 and scissor supported |
 | Sprite | Raw 1:1 texture replacement | Optional | Constant D24 and scissor supported |
-| Color copy | Raw RGB565 copy | Unsupported | Leaves depth unchanged; copy clipping applies |
+| Color copy | Raw RGB565 copy | Unsupported | Leaves depth unchanged; the host clips (an unclipped nonempty copy faults) |
 
 For draws, color-write, depth-test and depth-write enables are independent.
 Supported comparisons are `LESS`, `LEQUAL` and `ALWAYS`. Disabled depth testing
@@ -1066,16 +1066,24 @@ writes still drain through the existing recovery sequence. Before
 write, which made a 640×480 copy take well over 0.8 s at 6.3 MHz. A one-cycle
 setup state also registers the copy direction and starting destination row
 before the address arithmetic, to meet 50.4 MHz timing. The executor retains
-no 56-byte command-prefix copy:
-it validates complete raw words through one 32-bit accumulator and reuses the
-owned native packet lease until retirement. COPY refetches 14 parameter words,
-clips X then Y through one signed 33-bit interval/subtract/compare datapath,
-and retains only bounded nonempty origins/counts. Since 2026-11-13, each of
-the eight interval steps holds its 33-bit candidate in a register, and the
-compare and bound update take a second clock, which removes the long
-candidate → compare → bound-enable path. That refetch/clipping phase uses
-about **136 core setup clocks** before address walking and pixel traffic,
-while preserving signed-coordinate clipping, including `INT32_MIN`.
+no 56-byte command-prefix copy: it validates complete raw words through one
+32-bit accumulator as they are captured.
+
+**The host clips COPY (since 2026-12-01).** Capture keeps 11 bits of each
+source origin and size, 10 of destination X and 9 of destination Y, and
+sets a range flag for any larger or negative value. A nonempty copy must
+then lie inside its source and the 640×480 destination: four 12-bit
+sums are compared in one clock (`S_COPY_VALIDATE`), and a failure is
+fault 4 before any SDRAM traffic. A zero-area copy is still a no-op whatever
+its origins, after its heap fields are validated. One row walk then serves
+both the heap extent check and the first source row (`S_COPY_INIT_ADDR`):
+it adds the pitch once per row, latches the first copied row on the way,
+and a heap source continues to its image height for the extent check.
+Before 2026-12-01 the GPU clipped any signed 32-bit rectangle itself: it
+refetched 14 parameter words and clipped X then Y through one signed 33-bit
+interval/subtract/compare datapath, which took about 136 core setup clocks,
+followed by two separate row walks. Removing it saved about 250 logic cells
+and 112 registers ([section 12](#12-native-resource-accounting-and-current-fit)).
 
 Reference reads stop at the validated end of each tile list. The executor
 drains each accepted response before also using the command-fetch port for
@@ -1803,6 +1811,35 @@ The repository programming image describes an earlier release. Encrypted
 netlists prevent fixed SDRAM SiP verification. V1.9.8.11 provenance and
 external electrical margins remain unverified.
 
+### Host-clipped COPY source snapshot (2026-12-01)
+
+[Gowin V1.9.8.11](../docs/hardware/tang20k-host-clip-v1908.json)
+and [signed V1.9.11.03](../docs/hardware/tang20k-host-clip-v1911.json)
+built the same complete-board inputs with placement/routing 0/2. Both
+routes verified 26 package pins and passed the core, pixel and
+host-capture timing gates; each lists only the 8 reset-release paths under
+the existing exceptions.
+
+| Gowin version | Core Fmax | Host Fmax | Logic (synthesis) | Logic (placed) | Registers | BSRAM | Board gates |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| V1.9.8.11 | 54.444 MHz | 30.820 MHz | 18,478/20,736 | 18,863/20,736 | 7,401 | 46/46 | Pass |
+| V1.9.11.03 | 56.032 MHz | 27.786 MHz | 18,273/20,736 | 18,657/20,736 | 7,325 | 46/46 | Pass |
+
+Against the radix-four snapshot above, the same V1.9.8.11 options drop
+from 18,729 to 18,478 synthesized logic cells (−251: 154 LUTs and 97
+ALUs) and from 7,513 to 7,401 registers; BSRAM and DSP use are unchanged.
+The V1.9.11.03 route falls from 20,391 to 18,657 placed cells. It is now
+the faster route, so `make tang20k` selects it: the user keeps the
+version whose image reaches the faster clock, and its Authenticode
+signature verifies its provenance. Operating clocks remain 50.4 MHz
+core/SDRAM, 25.2 MHz pixels and 126 MHz serialization. Both builds used
+the existing uncommitted 4 ns host-pad constraints. The
+[functional report](../docs/hardware/tang20k-host-clip-functional.json)
+covers both. Neither image has been flashed or tested on the board yet;
+the repository programming image describes an earlier release. Encrypted
+netlists prevent fixed SDRAM SiP verification, and the SDRAM read-data
+capture is not constrained, so each new placement needs a board check.
+
 ## 13. Simulator, reference and performance evidence
 
 | Implementation | Role |
@@ -2442,6 +2479,19 @@ clocks. Its continuous fence arrives
 These measurements cover RTL submission through fence. Displayed FPS
 also depends on presentation timing and board measurements.
 
+### Host-clipped COPY (2026-12-01)
+
+The board-profile `nano-gpu-rtl --benchmark` run, checked against SRR on
+every case, takes 623,472 clocks for the full-screen front-to-back copy
+instead of 623,982 (−510). Without the clipping refetch, a nonempty copy
+saves about 136 setup clocks, and a heap-image copy walks its rows once
+instead of twice. The other 18 cases contain no copy; they move by
+−2,162 to +1,458 clocks because the earlier copy shifts their starting
+scanout phase.
+New RTL self-test cases send unclipped rectangles behind the encoder and
+require fault 4 with no SDRAM write; the clip cases now go through the
+host clip helper and compare against the oracle's own clipping.
+
 ## 14. Build, verify and reach the board
 
 For a Windows MSYS2 UCRT64 checkout, first complete the package upgrade described
@@ -2477,7 +2527,8 @@ make tang20k-test
 make tang20k
 ```
 
-`make tang20k` uses Gowin EDA V1.9.8.11 by default (see section 12).
+`make tang20k` uses the signed Gowin EDA V1.9.11.03 by default, the faster
+route since 2026-12-01 (see section 12).
 Set `GOWIN_SH` to select another `gw_sh.exe`.
 
 `make tang20k-test` checks wrapper clock ratios, SDRAM output phase/registers,

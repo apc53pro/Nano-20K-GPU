@@ -61,9 +61,21 @@ Since 2026-11-12:
   the pass.
 
 Since 2026-11-13, five timing fixes are internal: packets, replies, status
-bytes and WREADY behaviour are unchanged. A nonempty COPY spends about eight
-more core clocks in its clipping setup (about 136 instead of 128). The
-current image contains row exit and overlapped PRESENT.
+bytes and WREADY behaviour are unchanged. The current image contains row exit
+and overlapped PRESENT.
+
+**Since 2026-12-01, the host clips COPY_RECT.** The packet layout is
+unchanged, but the GPU no longer clips: a copy with nonzero width and height
+must lie entirely inside its source (framebuffer or heap image) and the
+640×480 destination, or the GPU faults with code 4. Zero-area copies remain
+no-ops whatever their origins. Clip first, keeping the source and
+destination origins moving together (see
+[section 8](#8-copy_rect-payload-56-bytes)); the MPC-2350 firmware's
+`NanoGpu::send_copy` does this for the terminal, the pointer, the overlay
+and every NARM `COPY_RECT`. Firmware without that clipping faults on any
+copy that crosses an edge, so update the firmware before this GPU image.
+Removing the clipping datapath saved about 250 logic cells and about 136
+setup clocks per copy.
 
 ## 1. What the CPU sends
 
@@ -904,8 +916,8 @@ Use the full-board image `bitstreams/tangnano20k/nano-gpu.fs` and its matching
 `docs/hardware/tang20k-board.json` implementation report. Do not program a
 serial-probe image as a working GPU.
 
-The image is built with Gowin EDA V1.9.8.11 Education by `make tang20k`
-(`scripts/build-tang20k.py`). The open-source flow's host address latch
+The image is built with Gowin EDA by `make tang20k`
+(`scripts/build-tang20k.py`); see below for the selected version. The open-source flow's host address latch
 failed on the board. See [Address-path isolation](#address-path-isolation-2026-11-07).
 
 The exception in `AGENTS.md` records the unverified Gowin EDA installer and
@@ -915,10 +927,12 @@ A signed Gowin EDA V1.9.11.03 Education is also installed. Its netlist is
 encrypted too. On the 2026-11-13 RTL it reached a 56.45 MHz core against
 60.36 MHz for V1.9.8.11. The user keeps the version whose image reaches the
 faster clock (`AGENTS.md` addendum 2026-11-13), so that release used
-V1.9.8.11. For the current 0.3 RTL with radix-four kind-4 setup,
-`make tang20k` selects the qualified V1.9.8.11 route at
-56.037 MHz estimated core Fmax on the existing package pins and
-host-pad constraints.
+V1.9.8.11. For the current 0.3 RTL with host-clipped COPY (2026-12-01),
+the signed V1.9.11.03 route is faster: 56.032 MHz estimated core Fmax
+against 54.444 MHz for V1.9.8.11, on the existing package pins and
+host-pad constraints. `make tang20k` therefore selects V1.9.11.03, whose
+Authenticode signature verifies its provenance; the encrypted netlist still
+prevents the SiP connection check.
 The architecture guide's section 12 links the source hashes, checked image
 metadata and all remaining reset-release violations. The design runs at
 50.4 MHz core/SDRAM, 25.2 MHz pixels and 126 MHz serialization.
@@ -996,7 +1010,7 @@ sha256sum -c bitstreams/tangnano20k/SHA256SUMS
 
 | Job | Tool (exact) | Location on the user's PC |
 | --- | --- | --- |
-| Build the current RTL (`make tang20k`) | Gowin EDA **V1.9.8.11 Education** `gw_sh.exe` | `C:\Gowin\Gowin_V1.9.8.11_Education\IDE\bin\gw_sh.exe` |
+| Build the current RTL (`make tang20k`) | Gowin EDA **V1.9.11.03 Education** `gw_sh.exe`, signed; the faster route since 2026-12-01 | `C:\Gowin\Gowin_V1.9.11.03_Education_x64\IDE\bin\gw_sh.exe` |
 | Build the published 0.2 release | Gowin EDA **V1.9.8.11 Education** `gw_sh.exe` | `C:\Gowin\Gowin_V1.9.8.11_Education\IDE\bin\gw_sh.exe` |
 | Program SRAM or flash | Standalone Gowin Programmer **V1.9.12.04 (64-bit)** `programmer_cli.exe`, Authenticode-signed by Gowin | `C:\Gowin\Gowin_Programmer_V1.9.12.04\Programmer\bin\programmer_cli.exe` |
 
@@ -1715,24 +1729,49 @@ width/height are signed i32; widths/heights must be nonnegative.
 Heap image dimensions may be non-power-of-two, in 1..1024, with aligned base/
 pitch, pitch at least twice the width, and the full extent inside the heap.
 The target must be writable back; front is allowed as a read-only source.
-Source/destination clipping preserves their pixel correspondence. Same-buffer
-overlap has snapshot/memmove semantics. Zero-area copies are no-ops. Copies
-do not apply keying, shading, filtering or depth operations. A partial copy
-does not initialize an invalid target; a full destination-covering copy can.
+Same-buffer overlap has snapshot/memmove semantics. Copies do not apply
+keying, shading, filtering or depth operations. A partial copy does not
+initialize an invalid target; a full destination-covering copy can.
+
+**The host clips; the GPU does not.** A copy whose width or height is zero
+is a no-op whatever its origins (its heap image fields are still validated).
+Any other copy must satisfy, for source width/height `SW`/`SH` (640/480 for a
+framebuffer, the image size for a heap image):
+
+```text
+0 <= sx,  sx + w <= SW,   0 <= sy,  sy + h <= SH
+0 <= dx,  dx + w <= 640,  0 <= dy,  dy + h <= 480
+```
+
+Otherwise the GPU faults with code 4 before any SDRAM write. To clip a
+request, shrink it from both ends by the same amounts on source and
+destination, so the pixel correspondence is preserved, and skip it if
+nothing remains (all values 64-bit, so the signed inputs cannot overflow):
+
+```text
+x0 = max(0, -sx, -dx)    x1 = min(w, SW - sx, 640 - dx)
+y0 = max(0, -sy, -dy)    y1 = min(h, SH - sy, 480 - dy)
+if x0 >= x1 or y0 >= y1: send nothing
+sx += x0; dx += x0; w = x1 - x0
+sy += y0; dy += y0; h = y1 - y0
+```
 
 COPY may request the next write burst for a row once the preceding burst's
 payload has been accepted, sharing the existing two SDRAM transaction slots.
 It reads a full source row before writing it and drains all its writes before
 reusing the row storage, reading another source row or completing the copy.
-Clipping, same-buffer overlap, and the masks for partial words remain exact.
+Same-buffer overlap and the masks for partial words remain exact.
 The 56-byte packet uses the same fields and limits. Wait for completion
 through the existing fence or status sequence before using the destination.
 
-The current executor validates the prefix one full raw word at a time, then
-refetches 14 COPY parameter words from its immutable packet lease. X and Y
-reuse one signed 33-bit interval/clipping datapath. For a nonempty copy, that
-refetch/clipping phase takes about 136 core clocks before address walking and
-pixel transfers. Completion is determined by the ordered fence/reply rules,
+The current executor validates the prefix one full raw word at a time and
+keeps the low bits of each origin and size as it captures them, flagging
+values too large for those widths. It then checks the rectangle against the
+source and destination in one clock. One row walk serves both the heap
+extent check and the first source row: a heap source steps through its
+image height, a framebuffer source only to its first copied row. The
+earlier 14-word refetch and its ~136-clock signed clipping phase are gone.
+Completion is determined by the ordered fence/reply rules,
 not a fixed CPU delay. Native coefficient capture adds one setup clock per
 nonempty primitive/tile invocation. Staged draw validation/clipping adds three
 setup clocks per valid invocation, including valid empty windows; texture
@@ -2177,7 +2216,8 @@ replacement with depth disabled; it does not require new triangle setup.
 
 A framebuffer copy uses a zero-initialized 56-byte payload. Continuing after
 the successful sprite presentation above, this copies a 64×64 region from the
-current front to the writable back, preserving other back-buffer contents:
+current front to the writable back, preserving other back-buffer contents.
+The rectangle lies inside both buffers, so it needs no host clipping:
 
 ```c
 uint8_t copy[56] = {0};

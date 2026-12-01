@@ -524,12 +524,46 @@ TileEntry decode_tile_entry(const std::vector<std::uint8_t>& bytes) {
     return result;
 }
 
+bool copy_command_empty(const CopyCommand& command) { return command.width == 0 || command.height == 0; }
+
+bool copy_command_in_bounds(const CopyCommand& command) {
+    if (copy_command_empty(command)) return true;
+    const std::int64_t source_width = command.image_source ? command.image.width : screen_width;
+    const std::int64_t source_height = command.image_source ? command.image.height : screen_height;
+    const std::int64_t sx = command.source_origin.x, sy = command.source_origin.y;
+    const std::int64_t dx = command.destination_origin.x, dy = command.destination_origin.y;
+    const std::int64_t w = command.width, h = command.height;
+    return w > 0 && h > 0 && sx >= 0 && sy >= 0 && dx >= 0 && dy >= 0 &&
+           sx + w <= source_width && sy + h <= source_height &&
+           dx + w <= screen_width && dy + h <= screen_height;
+}
+
+bool clip_copy_command(CopyCommand& command) {
+    if (command.width <= 0 || command.height <= 0) return false;
+    const std::int64_t source_width = command.image_source ? command.image.width : screen_width;
+    const std::int64_t source_height = command.image_source ? command.image.height : screen_height;
+    const std::int64_t sx = command.source_origin.x, sy = command.source_origin.y;
+    const std::int64_t dx = command.destination_origin.x, dy = command.destination_origin.y;
+    const auto x0 = std::max({std::int64_t{0}, -sx, -dx});
+    const auto y0 = std::max({std::int64_t{0}, -sy, -dy});
+    const auto x1 = std::min({std::int64_t{command.width}, source_width - sx, std::int64_t{screen_width} - dx});
+    const auto y1 = std::min({std::int64_t{command.height}, source_height - sy, std::int64_t{screen_height} - dy});
+    if (x0 >= x1 || y0 >= y1) return false;
+    command.source_origin = {static_cast<int>(sx + x0), static_cast<int>(sy + y0)};
+    command.destination_origin = {static_cast<int>(dx + x0), static_cast<int>(dy + y0)};
+    command.width = static_cast<int>(x1 - x0);
+    command.height = static_cast<int>(y1 - y0);
+    return true;
+}
+
 std::vector<std::uint8_t> encode_copy_command(const CopyCommand& command) {
     if (command.target < 0 || command.target > 1 || command.source < 0 || command.source > 1 ||
         command.width < 0 || command.height < 0 || (command.image_source && command.source != 0))
         throw std::invalid_argument("invalid copy command state");
     if (command.image_source) texture_extent(command.image);
     else if (command.image != TextureDescriptor{}) throw std::invalid_argument("framebuffer copy has image metadata");
+    if (!copy_command_in_bounds(command))
+        throw std::invalid_argument("copy rectangle outside its source or the destination");
     std::vector<std::uint8_t> result(copy_payload_bytes, 0);
     write_u32(result, 0, command.image_source ? 1u : 0u);
     write_u32(result, 4, static_cast<std::uint32_t>(command.source));

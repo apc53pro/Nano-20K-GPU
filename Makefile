@@ -47,9 +47,10 @@ tang20k-test:
 	$(PYTHON) scripts/check-tang20k.py --build-dir "$(BUILD_DIR)/tang20k"
 
 # Board image: Gowin EDA (see AGENTS.md). GOWIN_SH overrides the gw_sh path.
-# Radix-four kind-4 setup built at placement/routing 0/2.
-# Selected V1.9.8.11 at 56.037 MHz estimated core Fmax.
-GOWIN_SH ?= C:/Gowin/Gowin_V1.9.8.11_Education/IDE/bin/gw_sh.exe
+# Host-clipped COPY built at placement/routing 0/2 with both versions.
+# Selected the signed V1.9.11.03 at 56.032 MHz estimated core Fmax
+# (V1.9.8.11 reached 54.444 MHz); the faster one is kept (AGENTS.md).
+GOWIN_SH ?= C:/Gowin/Gowin_V1.9.11.03_Education_x64/IDE/bin/gw_sh.exe
 # Placement/routing options of the published image (a build choice, not a
 # hardware mode). Option 2/1 left the current design over its timing budget.
 TANG20K_PLACE ?= 0

@@ -155,6 +155,13 @@ offset, destination receives the source value from the start of this command.
 Clipping never changes source/destination correspondence. No depth, filtering,
 keying, or color modulation is applied by `COPY_RECT`.
 
+Since 2026-12-01 this clipping is host work. The `COPY_RECT` packet must
+carry an already clipped rectangle: a nonempty copy outside its source view or
+the 640x480 destination is a fault (code 4), and a zero-area copy remains a
+no-op whatever its origins. The reference `Renderer` and `SystemModel`
+copy helpers, and the MPC-2350 firmware, clip before encoding;
+`GPU_DOCUMENTATION/GPU_CONTROL.md` section 8 is authoritative.
+
 The GPU captures physical source/target identities for the command; no presentation
 occurs during the copy. Heap source allocations remain immutable while copying.
 A front-buffer source is permitted because scanout is read-only. A front-buffer

@@ -145,6 +145,15 @@ struct CopyCommand {
     TextureDescriptor image{};
 };
 constexpr std::size_t copy_payload_bytes = 56;
+// The GPU does not clip COPY. A copy with zero width or height is a no-op
+// whatever its origins; any other copy must lie entirely inside its source
+// (framebuffer or heap image) and the 640x480 destination.
+bool copy_command_empty(const CopyCommand& command);
+bool copy_command_in_bounds(const CopyCommand& command);
+// Host-side clipping that preserves the source/destination pixel
+// correspondence. Returns false when nothing remains (the command is then
+// left unchanged and need not be sent).
+bool clip_copy_command(CopyCommand& command);
 std::vector<std::uint8_t> encode_copy_command(const CopyCommand& command);
 CopyCommand decode_copy_command(const std::vector<std::uint8_t>& bytes);
 

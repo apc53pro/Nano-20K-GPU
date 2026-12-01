@@ -82,36 +82,30 @@ SystemCopy& SystemCopy::operator=(SystemCopy&&) noexcept = default;
 void SystemCopy::begin(const CopyCommand& command) {
     if (busy()) throw std::logic_error("system copy command requires an idle engine");
     validate_command(command);
-    // Validation/clipping uses widened host arithmetic to establish legal
-    // register ranges. The timed address generator below performs the actual
+    // The host clips: a nonempty copy must already lie inside its source and
+    // the destination. The timed address generator below performs the actual
     // variable-stride Y multiplication through ten shift/add edges.
-    const std::int64_t source_width = command.image_source ? command.image.width : screen_width;
-    const std::int64_t source_height = command.image_source ? command.image.height : screen_height;
+    if (!copy_command_in_bounds(command))
+        throw std::invalid_argument("system copy rectangle outside its source or destination");
     const auto sx = static_cast<std::int64_t>(command.source_origin.x);
     const auto sy = static_cast<std::int64_t>(command.source_origin.y);
     const auto dx = static_cast<std::int64_t>(command.destination_origin.x);
     const auto dy = static_cast<std::int64_t>(command.destination_origin.y);
-    const auto x0 = std::max({std::int64_t{0}, -sx, -dx});
-    const auto y0 = std::max({std::int64_t{0}, -sy, -dy});
-    const auto x1 = std::min({static_cast<std::int64_t>(command.width), source_width - sx,
-                             static_cast<std::int64_t>(screen_width) - dx});
-    const auto y1 = std::min({static_cast<std::int64_t>(command.height), source_height - sy,
-                             static_cast<std::int64_t>(screen_height) - dy});
     Impl next;
     next.counters.cycles = 1;
-    if (x0 >= x1 || y0 >= y1) { *impl_ = next; return; }
-    next.width = static_cast<unsigned>(x1 - x0);
-    next.height = static_cast<unsigned>(y1 - y0);
+    if (copy_command_empty(command)) { *impl_ = next; return; }
+    next.width = static_cast<unsigned>(command.width);
+    next.height = static_cast<unsigned>(command.height);
     next.reverse_rows = !command.image_source && command.source == command.target && dy > sy;
     next.source_pitch = command.image_source ? command.image.pitch_bytes : screen_width * 2u;
     const auto source_base = command.image_source ? command.image.base :
         color_buffer_base(static_cast<unsigned>(command.source));
-    next.source_row = source_base + static_cast<std::uint32_t>(sx + x0) * 2u;
+    next.source_row = source_base + static_cast<std::uint32_t>(sx) * 2u;
     next.destination_row = color_buffer_base(static_cast<unsigned>(command.target)) +
-                           static_cast<std::uint32_t>(dx + x0) * 2u;
+                           static_cast<std::uint32_t>(dx) * 2u;
     const auto first_row = next.reverse_rows ? next.height - 1u : 0u;
-    next.source_y_bits = static_cast<std::uint32_t>(sy + y0) + first_row;
-    next.destination_y_bits = static_cast<std::uint32_t>(dy + y0) + first_row;
+    next.source_y_bits = static_cast<std::uint32_t>(sy) + first_row;
+    next.destination_y_bits = static_cast<std::uint32_t>(dy) + first_row;
     next.source_shifted_pitch = next.source_pitch;
     next.destination_shifted_pitch = screen_width * 2u;
     next.state = Impl::State::Invalidate;

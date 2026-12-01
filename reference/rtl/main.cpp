@@ -517,14 +517,24 @@ void self_test(Simulation& simulation) {
     }
     upload(heap, image_bytes); copy.image_source = true; copy.source = 0;
     copy.image = {heap, 7, 5, 20}; copy.source_origin = {0, 0}; copy.destination_origin = {-2, 29}; copy.width = 7; copy.height = 5;
-    simulation.send(hw::encode_packet(hw::Opcode::CopyRect, sequence++, hw::encode_copy_command(copy)));
+    {
+        // The GPU does not clip: the host sends the clipped rectangle.
+        auto sent = copy;
+        require(hw::clip_copy_command(sent), "host clip emptied a visible image copy");
+        simulation.send(hw::encode_packet(hw::Opcode::CopyRect, sequence++, hw::encode_copy_command(sent)));
+    }
     (void)simulation.command(hw::Opcode::Fence, sequence++, token);
     oracle.copy_image(image, 1, copy.source_origin, copy.destination_origin, copy.width, copy.height, RenderMode::Monolithic);
     simulation.compare(oracle);
 
     const auto check_copy = [&](const char* name, const hw::CopyCommand& command) {
         try {
-            simulation.send(hw::encode_packet(hw::Opcode::CopyRect, sequence++, hw::encode_copy_command(command)));
+            // Host clipping, as the firmware does. A copy with nothing
+            // visible goes out with zero size and its original origins,
+            // which the GPU must treat as a no-op. The oracle clips itself.
+            auto sent = command;
+            if (!hw::clip_copy_command(sent)) sent.width = sent.height = 0;
+            simulation.send(hw::encode_packet(hw::Opcode::CopyRect, sequence++, hw::encode_copy_command(sent)));
             (void)simulation.command(hw::Opcode::Fence, sequence++, token);
             if (command.image_source)
                 oracle.copy_image(image, command.target, command.source_origin, command.destination_origin,
@@ -760,13 +770,21 @@ void self_test(Simulation& simulation) {
         require(static_cast<std::uint16_t>(word >> (16 * (index & 1u))) == oracle.front_color()[index],
                 "active abort preserves every front-buffer pixel");
     }
-    // Bypass the producer's own validation to prove negative extents are
-    // rejected by RTL before any SDRAM write, and can recover over host pins.
-    for (unsigned extent_offset : {28u, 32u}) {
+    // Bypass the producer's own validation to prove negative extents and
+    // unclipped rectangles are rejected by RTL before any SDRAM write, and
+    // can recover over host pins. The base copy is one in-range pixel.
+    const std::vector<std::pair<unsigned, std::uint32_t>> invalid_copies{
+        {28u, 0xffffffffu}, {32u, 0xffffffffu},              // negative extents
+        {12u, 0xffffffffu}, {16u, 0xffffffffu},              // negative source origin
+        {20u, 0xffffffffu}, {24u, 0xffffffffu},              // negative destination origin
+        {12u, 640u}, {16u, 480u}, {20u, 640u}, {24u, 480u},  // first pixel past an edge
+        {12u, 2048u}, {20u, 1024u}, {24u, 512u},             // past the captured widths
+        {20u, 0x80000000u}, {28u, 641u}, {32u, 481u}, {28u, 0x7fffffffu}};
+    for (const auto& [field_offset, field_value] : invalid_copies) {
         hw::CopyCommand invalid_copy; invalid_copy.source = 1; invalid_copy.target = 0;
         invalid_copy.width = 1; invalid_copy.height = 1;
         auto payload = hw::encode_copy_command(invalid_copy);
-        hw::write_u32(payload, extent_offset, 0xffffffffu);
+        hw::write_u32(payload, field_offset, field_value);
         const auto before_bad_copy_writes = simulation.memory.statistics().write_commands;
         observed_fault = false;
         try {
@@ -776,9 +794,9 @@ void self_test(Simulation& simulation) {
             if (!simulation.dut.fault) throw;
             observed_fault = true;
         }
-        require(observed_fault && simulation.dut.fault_code == 4, "negative COPY extent faults in RTL");
+        require(observed_fault && simulation.dut.fault_code == 4, "invalid or unclipped COPY faults in RTL");
         require(simulation.memory.statistics().write_commands == before_bad_copy_writes,
-                "negative COPY extent cannot write SDRAM");
+                "invalid or unclipped COPY cannot write SDRAM");
         simulation.recover();
     }
     // Submit raw descriptor mutations so the CPU encoder cannot hide a

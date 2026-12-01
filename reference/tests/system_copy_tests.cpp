@@ -158,7 +158,7 @@ void overlap_tests() {
 }
 
 void image_tests() {
-    test("clipped NPOT image, padded pitch and odd half-word masks", [] {
+    test("host-clipped NPOT image, padded pitch and odd half-word masks", [] {
         SdramController memory; boot(memory);
         const TextureDescriptor image{heap_base, 23, 17, 52};
         const auto source = seed_image(memory, image);
@@ -166,10 +166,13 @@ void image_tests() {
         SystemCopy copy; OpaqueTile tile;
         CopyCommand command{true, 0, 1, {-2, -3}, {-4, 475}, 30, 25, image};
         expected_copy(expected, source, image.width, image.height, command);
+        throws([&] { copy.begin(command); }, "unclipped copy accepted");
+        expect(clip_copy_command(command), "host clip emptied a visible copy");
         expect(execute(copy, memory, tile, command).words == 42, "negative-origin clipping extent differs");
         compare_frame(memory, 1, expected);
         command = {true, 0, 1, {1, 2}, {635, 479}, 22, 12, image};
         expected_copy(expected, source, image.width, image.height, command);
+        expect(clip_copy_command(command), "host clip emptied a visible copy");
         expect(execute(copy, memory, tile, command, true).words == 5, "right/bottom clipping extent differs");
         compare_frame(memory, 1, expected);
     });
@@ -181,8 +184,9 @@ void image_tests() {
         for (unsigned i = 0; i < depth.size(); ++i) depth[i] = 0x00abc000u + i;
         upload(memory, depth_buffer_base, depth);
         SystemCopy copy; OpaqueTile tile;
-        const CopyCommand command{true, 0, 1, {1, 1}, {639, 479}, 2, 1, image};
+        CopyCommand command{true, 0, 1, {1, 1}, {639, 479}, 2, 1, image};
         auto expected = blank(); expected_copy(expected, source, 3, 2, command);
+        expect(clip_copy_command(command), "host clip emptied a visible copy");
         const auto before = memory.statistics().clients[static_cast<unsigned>(MemoryClient::Copy)].bytes_read;
         expect(execute(copy, memory, tile, command).words == 1, "heap-tail copy extent differs");
         const auto after = memory.statistics().clients[static_cast<unsigned>(MemoryClient::Copy)].bytes_read;
@@ -209,18 +213,19 @@ void image_tests() {
 }
 
 void control_tests() {
-    test("validation and fully clipped extreme coordinates leave memory untouched", [] {
+    test("validation, unclipped rejection and empty extreme copies leave memory untouched", [] {
         SdramController memory; boot(memory);
         SystemCopy copy; OpaqueTile tile;
         const auto before = memory.cycles();
         CopyCommand command{false, 0, 1, {0, 0}, {std::numeric_limits<int>::max(), 0}, 10, 10, {}};
-        copy.begin(command);
-        expect(!copy.busy() && copy.statistics().words == 0 && memory.cycles() == before,
-               "fully clipped command touched external state");
+        throws([&] { copy.begin(command); }, "copy outside the destination accepted");
         command.source_origin = {std::numeric_limits<int>::min(), std::numeric_limits<int>::min()};
         command.destination_origin = {0, 0}; command.width = std::numeric_limits<int>::max();
-        command.height = std::numeric_limits<int>::max(); copy.begin(command);
-        expect(!copy.busy(), "extreme clipping wrapped into visible samples");
+        command.height = std::numeric_limits<int>::max();
+        throws([&] { copy.begin(command); }, "copy outside the source accepted");
+        command.height = 0; copy.begin(command);
+        expect(!copy.busy() && copy.statistics().words == 0 && memory.cycles() == before,
+               "empty command touched external state");
         const auto counts = copy.statistics();
         command.width = -1;
         throws([&] { copy.begin(command); }, "negative copy size accepted");

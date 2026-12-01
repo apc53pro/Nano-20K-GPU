@@ -8,6 +8,8 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <initializer_list>
+#include <utility>
 
 namespace {
 using namespace nano_gpu;
@@ -427,15 +429,15 @@ void record_tests() {
         write_u32(entry, 0, memory_bytes - 4);
         expect_throws([&] { decode_tile_entry(entry); }, "reference list overrunning memory accepted");
     });
-    run_case("copy packets preserve NPOT images and clipped signed coordinate domains", [] {
+    run_case("copy packets preserve NPOT images and reject unclipped rectangles", [] {
         CopyCommand image;
         image.image_source = true;
-        image.source_origin = {-1, std::numeric_limits<int>::min()};
-        image.destination_origin = {std::numeric_limits<int>::max(), 479};
-        image.width = std::numeric_limits<int>::max(); image.height = 37;
+        image.source_origin = {1, 2};
+        image.destination_origin = {617, 443};
+        image.width = 22; image.height = 15;
         image.image = {heap_base, 23, 17, 52};
         const auto packed = encode_copy_command(image);
-        expect(packed.size() == 56 && read_u32(packed, 0) == 1 && read_i32(packed, 12) == -1 &&
+        expect(packed.size() == 56 && read_u32(packed, 0) == 1 && read_i32(packed, 12) == 1 &&
                read_u32(packed, 36) == heap_base && read_u32(packed, 40) == 23, "copy ABI fields changed");
         expect(encode_copy_command(decode_copy_command(packed)) == packed, "NPOT copy roundtrip failed");
         CopyCommand framebuffer;
@@ -446,6 +448,33 @@ void record_tests() {
         expect_throws([&] { decode_copy_command(corrupt); }, "reserved copy field accepted");
         corrupt = packed; write_i32(corrupt, 28, -1);
         expect_throws([&] { decode_copy_command(corrupt); }, "negative copy width accepted");
+        // The GPU does not clip: every nonempty edge overrun is rejected.
+        for (auto [field, value] : std::initializer_list<std::pair<std::size_t, std::int32_t>>{
+                 {12, -1}, {12, 2}, {16, -1}, {16, 3}, {20, -1}, {20, 619}, {24, -1}, {24, 466},
+                 {28, 23}, {32, 18}, {12, std::numeric_limits<int>::min()}, {20, std::numeric_limits<int>::max()}}) {
+            corrupt = packed; write_i32(corrupt, field, value);
+            expect_throws([&] { decode_copy_command(corrupt); }, "unclipped copy rectangle accepted");
+        }
+        // Zero-area copies stay no-ops whatever their origins.
+        auto empty = image;
+        empty.source_origin = {-1, std::numeric_limits<int>::min()};
+        empty.destination_origin = {std::numeric_limits<int>::max(), 479};
+        empty.width = std::numeric_limits<int>::max(); empty.height = 0;
+        expect(encode_copy_command(decode_copy_command(encode_copy_command(empty))) == encode_copy_command(empty),
+               "empty copy with extreme origins rejected");
+        // Host clipping keeps the pixel correspondence.
+        auto clipped = image;
+        clipped.source_origin = {-1, std::numeric_limits<int>::min()};
+        clipped.destination_origin = {std::numeric_limits<int>::max(), 479};
+        clipped.width = std::numeric_limits<int>::max(); clipped.height = 37;
+        expect(!clip_copy_command(clipped), "fully outside copy kept pixels");
+        clipped = image;
+        clipped.source_origin = {-3, 10}; clipped.destination_origin = {630, -2};
+        clipped.width = 30; clipped.height = 20;
+        expect(clip_copy_command(clipped) && clipped.source_origin.x == 0 && clipped.source_origin.y == 12 &&
+               clipped.destination_origin.x == 633 && clipped.destination_origin.y == 0 &&
+               clipped.width == 7 && clipped.height == 5 && copy_command_in_bounds(clipped),
+               "host copy clipping differs");
     });
 }
 

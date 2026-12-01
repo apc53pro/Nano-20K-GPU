@@ -956,17 +956,10 @@ struct SystemModel::Impl {
             if (!copier.busy()) {
                 counts.hardware_copy_cycles = copier.statistics().cycles;
                 counts.hardware_copy_words = copier.statistics().words;
-                const auto x0 = std::max<std::int64_t>({0, -std::int64_t{copy.source_origin.x}, -std::int64_t{copy.destination_origin.x}});
-                const auto y0 = std::max<std::int64_t>({0, -std::int64_t{copy.source_origin.y}, -std::int64_t{copy.destination_origin.y}});
-                const int sw = copy.image_source ? static_cast<int>(copy.image.width) : screen_width;
-                const int sh = copy.image_source ? static_cast<int>(copy.image.height) : screen_height;
-                const auto x1 = std::min<std::int64_t>({copy.width, std::int64_t{sw}-copy.source_origin.x,
-                                                     std::int64_t{screen_width}-copy.destination_origin.x});
-                const auto y1 = std::min<std::int64_t>({copy.height, std::int64_t{sh}-copy.source_origin.y,
-                                                     std::int64_t{screen_height}-copy.destination_origin.y});
-                valid[copy.target] = copy_was_valid || (copy.destination_origin.x+x0 == 0 &&
-                    copy.destination_origin.y+y0 == 0 && copy.destination_origin.x+x1 == screen_width &&
-                    copy.destination_origin.y+y1 == screen_height);
+                // A nonempty copy is already inside the destination.
+                valid[copy.target] = copy_was_valid || (!copy_command_empty(copy) &&
+                    copy.destination_origin.x == 0 && copy.destination_origin.y == 0 &&
+                    copy.width == screen_width && copy.height == screen_height);
                 copy_active = false; ++totals.copies_completed; finish();
             }
             break;
@@ -1230,6 +1223,9 @@ void SystemModel::copy_rect(int source, int target, Point source_origin, Point d
     CopyCommand command; command.source = source; command.target = target;
     command.source_origin = source_origin; command.destination_origin = destination_origin;
     command.width = width; command.height = height;
+    // Host-side clipping: the GPU rejects copies outside either buffer.
+    if (width < 0 || height < 0) throw std::invalid_argument("negative copy size");
+    if (!clip_copy_command(command)) command.width = command.height = 0;
     if (p.next_sequence > std::numeric_limits<std::uint32_t>::max() - 2) throw std::overflow_error("host sequence exhausted");
     auto bytes = encode_packet(Opcode::CopyRect, p.next_sequence++, encode_copy_command(command));
     const auto fence = p.next_sequence++; append(bytes, encode_packet(Opcode::Fence, fence, scalar(fence)));
@@ -1257,6 +1253,8 @@ void SystemModel::copy_image(const Image& image, int target, Point source_origin
     CopyCommand command; command.image_source = true; command.image = descriptor; command.target = target;
     command.source_origin = source_origin; command.destination_origin = destination_origin;
     command.width = width; command.height = height;
+    if (width < 0 || height < 0) throw std::invalid_argument("negative copy size");
+    if (!clip_copy_command(command)) command.width = command.height = 0;
     if (p.next_sequence > std::numeric_limits<std::uint32_t>::max() - 2) throw std::overflow_error("host sequence exhausted");
     append(program, encode_packet(Opcode::CopyRect, p.next_sequence++, encode_copy_command(command)));
     const auto fence = p.next_sequence++; append(program, encode_packet(Opcode::Fence, fence, scalar(fence)));
