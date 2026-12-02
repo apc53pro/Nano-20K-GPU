@@ -770,7 +770,12 @@ without input registers, because both operands are already advance-enabled
 register outputs. The shifted partial-product sum is registered instead. The
 latency stays three enabled edges, and the wide adder tree no longer shares a
 clock period with `integer_estimate` window selection, which closes 50.4 MHz
-in the board build. The generic full signed-Q16 reconstruction
+in the board build. A narrower exact estimate (one 18×18 product per axis,
+with the attribute shifted by `e − 11` and the reciprocal rounded up to 18
+bits) passes every texture-coordinate vector and removes 362 ALUs, 68
+registers and 10 DSPs from this block. It is not used: in the complete
+Gowin build the unchanged renderer's plane steppers then map to about 950
+more LUTs, so whole-board logic rises (2026-12-01, section 12). The generic full signed-Q16 reconstruction
 module remains available with **26 enabled-edge latency**, but is not the
 fragment path instantiated by the complete GPU.
 
@@ -1213,15 +1218,16 @@ simulation and synthesis. In synthesis, the wrappers bind actual Gowin `SDPB`, `
 does not clear stored RAM words; forbidden same-address read/write collisions
 are checked in simulation.
 
-The logical core RTL declares **46 native RAM banks** as follows. The board
-image uses all 46 of the device's banks, because the scanout FIFO is in use.
+The logical core RTL declares **44 native RAM banks** as follows, leaving
+two of the device's 46 banks free (since 2026-12-01; all 46 were used before).
+The scanout FIFO is in use.
 
 | Allocation | BSRAM banks |
 | --- | ---: |
 | Resident tile color/depth | 3 |
 | Seven plane seed/X-step/Y-step coefficient pairs, 512×32 mode | 14 |
 | Fragment metadata/factors/results | 3 |
-| Reciprocal seed ROMs | 4 |
+| Reciprocal seed ROM, four 16-bit images packed in two 512×32 banks | 2 |
 | Texture-cache data and line tags | 2 |
 | Host RX/TX and two physical packet banks for three logical leases | 4 |
 | Shared SDRAM transaction data and byte-write masks | 3 |
@@ -1230,13 +1236,17 @@ image uses all 46 of the device's banks, because the scanout FIFO is in use.
 | COPY row and tile-reference staging | 1 |
 | Host upload chunk staging | 1 |
 | UV payload/context delay rings | 8 |
-| **Total** | **46** |
+| **Total** | **44** |
 
-The selected logical modes are **44 `SDPB` and two `SDPX9B`** banks. Additional
-logical buffering must reuse or reduce those allocations. The arithmetic
-selection uses **25 native 18×18 multiplier
-equivalents**: 19 for UV reconstruction, two for texture addresses, three for
-RGB modulation and one for triangle edge setup. RAM and DSP subtotals alone do
+The selected logical modes are **42 `SDPB` and two `SDPX9B`** banks. The seed
+ROM's four 256-entry 16-bit images (`base0..2`, `gradient`) previously used
+four banks in 16-bit mode; `scripts/rtl-generate-rom.py` now packs them as
+`{base1,base0}` and `{gradient,base2}` in two 32-bit banks with the same
+contents and read latency. Additional logical buffering must reuse or reduce
+those allocations. The arithmetic selection uses **25 native 18×18 multiplier
+equivalents** in the renderer path: 19 for UV reconstruction, two for
+texture addresses, three for RGB modulation and one for triangle edge setup;
+kind-4 triangle setup has its own 44×16 multiplier. RAM and DSP subtotals alone do
 not establish fit; LUT/register mapping must be measured for the complete core.
 
 ### Historical logical-core probe (before board integration)
@@ -1839,6 +1849,48 @@ covers both. Neither image has been flashed or tested on the board yet;
 the repository programming image describes an earlier release. Encrypted
 netlists prevent fixed SDRAM SiP verification, and the SDRAM read-data
 capture is not constrained, so each new placement needs a board check.
+
+### Two-bank seed ROM and logic audit (2026-12-01)
+
+The reciprocal seed ROM's four 256-entry 16-bit images now share two
+512×32 banks (section 12). Gowin's own `SDPB` simulation model reads back all
+256 entries of both the old and the new layout without a mismatch, and the
+183,677 texture-coordinate and 68,237 Q16 UV vectors pass.
+[Gowin V1.9.8.11](../docs/hardware/tang20k-seed-rom-pack-v1908.json) and
+[signed V1.9.11.03](../docs/hardware/tang20k-seed-rom-pack-v1911.json)
+built the same complete-board inputs with placement/routing 0/2; both
+verified 26 package pins, passed the core, pixel and host-capture gates and
+list only the 8 reset-release paths.
+
+| Gowin version | Core Fmax | Host Fmax | Logic (synthesis) | Logic (placed) | Registers | BSRAM | Board gates |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| V1.9.8.11 | 67.364 MHz | 33.782 MHz | 18,478/20,736 | 18,863/20,736 | 7,401 | 44/46 | Pass |
+| V1.9.11.03 | 56.235 MHz | 27.532 MHz | 18,273/20,736 | 18,657/20,736 | 7,325 | 44/46 | Pass |
+
+Logic is identical to the host-clipped COPY snapshot; two BSRAM banks are
+free. V1.9.8.11 is the faster route again, so `make tang20k` selects it.
+The [functional report](../docs/hardware/tang20k-seed-rom-pack-functional.json)
+covers both builds. Neither image has been flashed or tested on the board;
+the V1.9.8.11 image of the radix-four snapshot failed on the board from
+placement-dependent SDRAM read timing, so this one needs a board check too.
+
+The same audit measured other exact reductions against the complete board:
+
+- One 18×18 product per axis for the UV floor estimate removes 362 ALUs,
+  68 registers and 10 DSPs from the perspective block and passes every
+  vector. Gowin then maps the unchanged renderer's plane steppers with
+  about 950 more LUTs, so whole-board logic rises to 18,852 (V1.9.11.03)
+  and 19,400 (V1.9.8.11). It is kept off the current RTL.
+- Removing the plane steppers' separate zero operand (clearing `plane_row`
+  in `PREPARE`) raised the same build to 19,244.
+- A shared one-hot decode of the fragment pipeline's 64-slot flags gives
+  no gain; synthesis already shares it.
+- The 64-bit planes, the status snapshot, the kind-4 setup datapath and
+  the record word storage are fixed by their contracts or already minimal.
+
+The renderer's mapping moves by up to about a thousand LUTs between builds
+with no renderer change, so every logic optimization must be judged by a
+complete-board build.
 
 ## 13. Simulator, reference and performance evidence
 
@@ -2527,8 +2579,8 @@ make tang20k-test
 make tang20k
 ```
 
-`make tang20k` uses the signed Gowin EDA V1.9.11.03 by default, the faster
-route since 2026-12-01 (see section 12).
+`make tang20k` uses Gowin EDA V1.9.8.11 by default, the faster route on
+the current RTL (see section 12).
 Set `GOWIN_SH` to select another `gw_sh.exe`.
 
 `make tang20k-test` checks wrapper clock ratios, SDRAM output phase/registers,
