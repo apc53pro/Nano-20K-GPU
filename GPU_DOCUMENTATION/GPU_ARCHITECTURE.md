@@ -761,10 +761,12 @@ It does not approximate texture addresses or relax the input domain.
 
 Positive partial-product limbs use native unsigned 18-bit mode; residual
 products use mixed unsigned/signed mode. The private texture-coordinate path
-uses **19 native 18×18 multiplier equivalents** and eight native RAM delay
-banks. Their circular addresses advance with the complete pipeline and hold
-on backpressure, preserving latency and initiation interval without retaining
-all delayed payloads as flip-flops. The two 43×35 U/V reciprocal products are
+uses **19 native 18×18 multiplier equivalents**. Its four payload/context
+delay lines (11, 6, 7 and 4 enabled edges; 48, 92, 58 and 34 bits) are
+flip-flop shift registers that advance with the complete pipeline and hold on
+backpressure, preserving latency and initiation interval. Since 2026-12-02
+they replace eight native RAM rings with the same timing, freeing those
+banks for other uses at a cost of 1,618 flip-flops (section 12). The two 43×35 U/V reciprocal products are
 **retimed** (`nano_uv_mul` `RETIME=1`). Their six DSP blocks take operands
 without input registers, because both operands are already advance-enabled
 register outputs. The shifted partial-product sum is registered instead. The
@@ -1218,8 +1220,11 @@ simulation and synthesis. In synthesis, the wrappers bind actual Gowin `SDPB`, `
 does not clear stored RAM words; forbidden same-address read/write collisions
 are checked in simulation.
 
-The logical core RTL declares **44 native RAM banks** as follows, leaving
-two of the device's 46 banks free (since 2026-12-01; all 46 were used before).
+The logical core RTL declares **36 native RAM banks** as follows, leaving
+ten of the device's 46 banks free (since 2026-12-01: the seed ROM packing
+freed two and, on 2026-12-02, the UV delay lines moved to flip-flops freed
+eight; all 46
+were used before).
 The scanout FIFO is in use.
 
 | Allocation | BSRAM banks |
@@ -1235,10 +1240,9 @@ The scanout FIFO is in use.
 | Diagnostic reply staging | 1 |
 | COPY row and tile-reference staging | 1 |
 | Host upload chunk staging | 1 |
-| UV payload/context delay rings | 8 |
-| **Total** | **44** |
+| **Total** | **36** |
 
-The selected logical modes are **42 `SDPB` and two `SDPX9B`** banks. The seed
+The selected logical modes are **35 `SDPB` and one `SDPX9B`** banks. The seed
 ROM's four 256-entry 16-bit images (`base0..2`, `gradient`) previously used
 four banks in 16-bit mode; `scripts/rtl-generate-rom.py` now packs them as
 `{base1,base0}` and `{gradient,base2}` in two 32-bit banks with the same
@@ -1891,6 +1895,36 @@ The same audit measured other exact reductions against the complete board:
 The renderer's mapping moves by up to about a thousand LUTs between builds
 with no renderer change, so every logic optimization must be judged by a
 complete-board build.
+
+### Flip-flop UV delay lines (2026-12-02)
+
+The UV unit's four delay lines moved from eight native RAM rings to
+1,618 flip-flops (section 6), freeing eight more BSRAM banks: **36/46** are
+now used. Each stage is a separately reset register carrying
+`syn_srlstyle`, `syn_ramstyle` and `syn_preserve` attributes. Without them
+Gowin rebuilt the chain as seven single-port BSRAMs plus distributed RAM,
+and V1.9.8.11 stopped with an internal synthesis error while folding the
+last stages into the UV multipliers' input shift chain. The 183,677
+texture-coordinate vectors, including stalls, backpressure and reset, the
+68,237 Q16 UV vectors and the five board integration workloads pass.
+
+Synthesized logic stays within 35 cells of the previous snapshot, but the
+extra registers make the board harder to route. Of eight
+placement/routing pairs tried, only two routed:
+
+| Gowin version, placement/routing | Core Fmax | Host Fmax | Logic (synthesis) | Logic (placed) | Registers | BSRAM | Board gates |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| [V1.9.8.11, 1/2](../docs/hardware/tang20k-uv-ff-delays-v1908.json) | 54.304 MHz | 35.109 MHz | 18,513/20,736 | 18,897/20,736 | 9,019 | 36/46 | Pass |
+| [V1.9.11.03, 0/2](../docs/hardware/tang20k-uv-ff-delays-v1911.json) | 53.304 MHz | 26.846 MHz | 18,303/20,736 | 18,688/20,736 | 8,943 | 36/46 | Pass |
+| V1.9.8.11, 0/0, 0/1, 0/2, 1/1, 2/1, 2/2 | – | – | – | – | – | – | 42 to 3,700 unrouted nets |
+| V1.9.11.03, 2/1 | – | – | – | – | – | – | 642 unrouted nets |
+
+The estimated core Fmax falls from 67.364 MHz to 54.304 MHz, still above
+the 50.4 MHz operating clock; `make tang20k` selects V1.9.8.11 at 1/2. Both
+routes verified 26 package pins, passed the core, pixel and host-capture
+gates and list only the 8 reset-release paths. The
+[functional report](../docs/hardware/tang20k-uv-ff-delays-functional.json)
+covers both. Neither image has been flashed or tested on the board.
 
 ## 13. Simulator, reference and performance evidence
 

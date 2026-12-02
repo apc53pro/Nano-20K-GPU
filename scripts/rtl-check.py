@@ -133,7 +133,7 @@ def main():
               "native_multiplier_modes_test_passed": True,
               "texture_coordinate_tests": {"passed": True, "enabled_edge_latency": 19,
                   "initiation_interval": 1, "exact_high16_and_overflow_of_full_q16": True,
-                  "retention_bsram_blocks": 8},
+                  "retention_bsram_blocks": 0},
               "modeled_seed_bsram_blocks": 2,
               "probe_stimulus_bits": 198, "probe_checksum_bits": 32,
               "toolchain_release": "2026-10-24" if SUITE.is_dir() else "user-selected PATH",

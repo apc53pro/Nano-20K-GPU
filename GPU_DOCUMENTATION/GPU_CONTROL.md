@@ -78,8 +78,10 @@ Removing the clipping datapath saved about 250 logic cells and about 136
 setup clocks per copy.
 
 Also since 2026-12-01, the texture-coordinate unit's reciprocal seed ROM
-occupies two RAM banks instead of four, with the same contents. This is
-internal: texel coordinates, latency and every packet are unchanged.
+occupies two RAM banks instead of four, with the same contents, and (since
+2026-12-02) its four delay lines use flip-flops instead of eight RAM banks.
+Ten of the 46 RAM banks are now free. This is internal: texel coordinates, latency and every
+packet are unchanged.
 
 ## 1. What the CPU sends
 
@@ -931,13 +933,14 @@ A signed Gowin EDA V1.9.11.03 Education is also installed. Its netlist is
 encrypted too. On the 2026-11-13 RTL it reached a 56.45 MHz core against
 60.36 MHz for V1.9.8.11. The user keeps the version whose image reaches the
 faster clock (`AGENTS.md` addendum 2026-11-13), so that release used
-V1.9.8.11. For the current 0.3 RTL with host-clipped COPY and the two-bank
-seed ROM (2026-12-01), V1.9.8.11 is faster again: 67.364 MHz estimated core
-Fmax against 56.235 MHz for the signed V1.9.11.03, on the existing package
-pins and host-pad constraints. `make tang20k` therefore selects V1.9.8.11,
-whose toolchain provenance stays unverified; the encrypted netlist prevents
-the SiP connection check with either version. (With host-clipped COPY alone,
-V1.9.11.03 had briefly been the faster route.)
+V1.9.8.11. For the current 0.3 RTL with host-clipped COPY, the two-bank
+seed ROM and flip-flop UV delay lines (2026-12-02), V1.9.8.11 at
+placement/routing 1/2 reaches 54.304 MHz estimated core Fmax against
+53.304 MHz for the signed V1.9.11.03 at 0/2, on the existing package pins
+and host-pad constraints; the other option pairs tried left nets unrouted.
+`make tang20k` therefore selects V1.9.8.11 at 1/2, whose toolchain
+provenance stays unverified; the encrypted netlist prevents the SiP
+connection check with either version.
 The architecture guide's section 12 links the source hashes, checked image
 metadata and all remaining reset-release violations. The design runs at
 50.4 MHz core/SDRAM, 25.2 MHz pixels and 126 MHz serialization.

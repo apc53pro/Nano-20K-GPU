@@ -282,7 +282,6 @@ module nano_uv_texture_pipeline (
     reg [5:0] tag [0:18];
     reg [18:0] invalid_q, overflow, negative_u, negative_v;
     reg [37:0] q [0:16];
-    reg [3:0] delay_pointer;
     wire [47:0] delayed_context11;
     wire [91:0] delayed_magnitude7;
     wire [57:0] delayed_magnitude14;
@@ -337,19 +336,20 @@ module nano_uv_texture_pipeline (
     reg [37:0] attribute_limit_hi;
     wire [42:0] attribute_limit = {attribute_limit_hi,5'b0};
     wire bad_attribute = mag_u[0] > attribute_limit || mag_v[0] > attribute_limit;
-    // Four independent native-RAM schedules, eight physical BSRAM blocks.
-    // Bad-attribute validation occurs at edge1, so its combinational predicate
-    // accompanies stage0 metadata written at that same edge.
+    // Four flip-flop delay lines (1,622 bits) that advance with the whole
+    // pipeline. Bad-attribute validation occurs at edge1, so its
+    // combinational predicate accompanies stage0 metadata written at that
+    // same edge.
     wire [47:0] context_input={overflow[0]||bad_attribute,invalid_q[0],
         negative_v[0],negative_u[0],tag[0],q[0]};
-    nano_uv_bsram_delay #(.WIDTH(48),.DELAY(11)) context_delay(
-        clk,reset,advance,delay_pointer,context_input,delayed_context11);
-    nano_uv_bsram_delay #(.WIDTH(92),.DELAY(6)) magnitude_first(
-        clk,reset,advance,delay_pointer,{rounded_exponent,mag_v[1],mag_u[1]},delayed_magnitude7);
-    nano_uv_bsram_delay #(.WIDTH(58),.DELAY(7)) magnitude_second(
-        clk,reset,advance,delay_pointer,{delayed_magnitude7[71:43],delayed_magnitude7[28:0]},delayed_magnitude14);
-    nano_uv_bsram_delay #(.WIDTH(34),.DELAY(4),.BANK_WIDTH(36)) estimate_delay(
-        clk,reset,advance,delay_pointer,{estimate_v[11],estimate_u[11]},delayed_estimate15);
+    nano_uv_shift_delay #(.WIDTH(48),.DELAY(11)) context_delay(
+        clk,reset,advance,context_input,delayed_context11);
+    nano_uv_shift_delay #(.WIDTH(92),.DELAY(6)) magnitude_first(
+        clk,reset,advance,{rounded_exponent,mag_v[1],mag_u[1]},delayed_magnitude7);
+    nano_uv_shift_delay #(.WIDTH(58),.DELAY(7)) magnitude_second(
+        clk,reset,advance,{delayed_magnitude7[71:43],delayed_magnitude7[28:0]},delayed_magnitude14);
+    nano_uv_shift_delay #(.WIDTH(34),.DELAY(4)) estimate_delay(
+        clk,reset,advance,{estimate_v[11],estimate_u[11]},delayed_estimate15);
     wire [16:0] previous_estimate_u [15:16],previous_estimate_v [15:16];
     assign previous_estimate_u[15]=delayed_estimate15[16:0];
     assign previous_estimate_v[15]=delayed_estimate15[33:17];
@@ -475,12 +475,11 @@ module nano_uv_texture_pipeline (
     assign negative_q[16]=-$signed({1'b0,q[16]});
     always @(posedge clk) begin
         if (reset) begin
-            valid <= 0; invalid_q <= 0; overflow <= 0; delay_pointer <= 0;
+            valid <= 0; invalid_q <= 0; overflow <= 0;
             negative_u <= 0; negative_v <= 0;
             result_u <= 0; result_v <= 0; result_overflow <= 0;
         end else if (advance) begin
             valid <= {valid[17:0],in_valid};
-            delay_pointer <= delay_pointer+1'b1;
             invalid_q[0] <= bad_q; overflow[0] <= bad_upper;
             negative_u[0] <= in_u[63]; negative_v[0] <= in_v[63];
             tag[0] <= in_tag; q[0] <= safe_q;
@@ -538,33 +537,27 @@ module nano_uv_texture_pipeline (
 endmodule
 
 
-// Native synchronous RAM output supplies the final retained delay edge.
-// The shared ring pointer advances with the entire UV pipeline. Distinct
-// addresses for DELAY2..16 avoid the device's undefined read/write collision.
-module nano_uv_bsram_delay #(parameter WIDTH=32,parameter DELAY=16,parameter BANK_WIDTH=32)(
-    input clk,input reset,input advance,input [3:0] pointer,
+// A pipeline delay of DELAY enabled edges in flip-flops: after an advance,
+// the output holds the input from DELAY-1 advances earlier, exactly as the
+// former native-RAM ring with its registered output did. Each stage is its
+// own register with a synchronous reset. The attributes keep Gowin from
+// rebuilding the chain as shift-register or block RAM, and syn_preserve stops
+// Gowin V1.9.8.11 from folding the last stages into the UV multipliers'
+// input shift chain, which ends in an internal synthesis error.
+module nano_uv_shift_delay #(parameter WIDTH=32,parameter DELAY=16)(
+    input clk,input reset,input advance,
     input [WIDTH-1:0] data,output wire [WIDTH-1:0] delayed);
-    localparam BANKS=(WIDTH+BANK_WIDTH-1)/BANK_WIDTH;
-    wire [3:0] read_address=pointer-4'(DELAY-1);
-    wire [BANKS*BANK_WIDTH-1:0] padded={{(BANKS*BANK_WIDTH-WIDTH){1'b0}},data};
-    wire [BANKS*BANK_WIDTH-1:0] read_data;
-    genvar bank;
-    generate for(bank=0;bank<BANKS;bank=bank+1)begin:banks
-        if(BANK_WIDTH==36)begin:wide
-            nano_sdp36 memory(.wclk(clk),.wce(1'b1),.we(advance&&!reset),
-                .waddr({5'd0,pointer}),.wdata(padded[BANK_WIDTH*bank+:BANK_WIDTH]),
-                .rclk(clk),.rce(1'b1),.re(advance),.raddr({5'd0,read_address}),
-                .reset_output(reset),.rdata(read_data[BANK_WIDTH*bank+:BANK_WIDTH]));
-        end else begin:regular
-            nano_sdp32 memory(.wclk(clk),.wce(1'b1),.we(advance&&!reset),
-                .waddr({5'd0,pointer}),.wdata(padded[BANK_WIDTH*bank+:BANK_WIDTH]),
-                .rclk(clk),.rce(1'b1),.re(advance),.raddr({5'd0,read_address}),
-                .reset_output(reset),.rdata(read_data[BANK_WIDTH*bank+:BANK_WIDTH]));
+    genvar g;
+    generate for(g=0;g<DELAY;g=g+1) begin:stage
+        (* syn_srlstyle="registers", syn_ramstyle="registers", syn_preserve=1 *) reg [WIDTH-1:0] q;
+        if(g==0) begin:first
+            always @(posedge clk) if(reset) q<=0; else if(advance) q<=data;
+        end else begin:next
+            always @(posedge clk) if(reset) q<=0; else if(advance) q<=stage[g-1].q;
         end
     end endgenerate
-    assign delayed=read_data[WIDTH-1:0];
+    assign delayed=stage[DELAY-1].q;
 `ifndef SYNTHESIS
-    initial if(DELAY<2||DELAY>16||!(BANK_WIDTH==32||BANK_WIDTH==36))
-        $fatal(1,"unsupported native UV delay configuration");
+    initial if(DELAY<2||DELAY>16) $fatal(1,"unsupported UV delay");
 `endif
 endmodule
