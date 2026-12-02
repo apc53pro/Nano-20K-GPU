@@ -952,6 +952,13 @@ The architecture guide's section 12 links the source hashes, checked image
 metadata and all remaining reset-release violations. The design runs at
 50.4 MHz core/SDRAM, 25.2 MHz pixels and 126 MHz serialization.
 
+**Board flash, 2026-12-02:** the current local build (SHA-256
+`189e0149…f5242c`, V1.9.8.11 at 1/2) was written to the SPI flash with the
+signed Programmer V1.9.12.04 and verified; the FPGA reloaded it (status
+`0x6020`, user code `0x8E28`). It is not the repository programming file
+below and has not yet been tested with the RP2350. It faults on unclipped
+copies, so load firmware whose `NanoGpu::send_copy` clips first.
+
 The retained published image is **7,264,137 bytes**, SHA-256
 `39fc7dd67bec606d59837a5c23e6240df5203548889db74bc1dd1098ff131730`. It adds
 row exit and overlapped PRESENT, with no packet or capability change.

@@ -1957,8 +1957,11 @@ the core, pixel and host-capture gates and lists only the 8 reset-release
 paths. The
 [functional report](../docs/hardware/tang20k-double-tile-functional.json)
 covers it. An alternative that returned two UV delay lines to RAM built
-worse (V1.9.8.11 at 50.69 MHz with 100% logic) and was not kept. The image
-has not been flashed or tested on the board.
+worse (V1.9.8.11 at 50.69 MHz with 100% logic) and was not kept. On
+2026-12-02 the image (SHA-256 `189e0149…f5242c`) was written to the Tang's SPI
+flash with the signed Programmer V1.9.12.04 and verified; the FPGA reloaded
+it with status 0x6020 and user code 0x8E28. It has not yet been tested with
+the RP2350; it needs firmware whose `send_copy` clips COPY_RECT.
 
 ## 13. Simulator, reference and performance evidence
 

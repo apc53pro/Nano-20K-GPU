@@ -143,7 +143,7 @@
       "difference": "Preserved pre-existing, separately owned uncommitted builder adds 4 ns maximum input/output delays on the falling host-clock edge, the same input set as the earlier qualifications. It is deliberately not included in this commit."
     }
   },
-  "publication_scope": "Local current 0.3 board build with two tile attachment sets, a store engine and a 128-line texture cache. Not flashed or hardware-tested; the repository programming file belongs to an earlier published release.",
+  "publication_scope": "Current 0.3 board build with two tile attachment sets, a store engine and a 128-line texture cache. Written to the SPI flash on 2026-12-02 with Programmer V1.9.12.04 (verified; status 0x6020, user code 0x8E28). Not yet tested with the RP2350. The repository programming file belongs to an earlier published release.",
   "bsram_blocks": {
     "used": 40,
     "available": 46
@@ -156,5 +156,13 @@
     ],
     "timing_report_sha256": "c5323eda194647acdb02ba1213826e92a244e80ebc251cf9b60942970e09e404",
     "scope": "Gowin static timing with the existing 4 ns pad allowances. External electrical margins remain unmeasured."
+  },
+  "flashed": {
+    "date": "2026-12-02",
+    "programmer": "Gowin Programmer V1.9.12.04 (signed)",
+    "operation": "exFlash erase, program, verify; reprogram",
+    "status_code": "0x00006020",
+    "user_code": "0x00008E28",
+    "bitstream_sha256": "189e01496d3f1051bdd93c65af53538a615d4ac8bdbfba8a0b695ae13d5f242c"
   }
 }
