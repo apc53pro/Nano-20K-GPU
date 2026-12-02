@@ -32,6 +32,9 @@ module nano_tile_rectangle_pair_tb;
     wire tex_req_valid, tex_rsp_ready;
     wire signed [31:0] tex_req_x, tex_req_y;
     wire [5:0] tex_req_tag;
+ // Second attachment set and store port: unused here, drawing in set 0.
+ reg draw_set=0,st_re=0,st_write_pair=0;reg [1:0] st_we=0;reg [9:0] st_raddr=0,st_addr=0;
+ reg [31:0] st_color=0;reg [23:0] st_depth=0;wire [31:0] st_rcolor;wire [23:0] st_rdepth;
     nano_tile_renderer dut(.*);
 
     reg [31:0] record [0:19];

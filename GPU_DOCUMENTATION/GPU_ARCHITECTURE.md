@@ -530,8 +530,10 @@ For each tile the current executor fetches the tile entry, then:
      or two pixels at a time with color when depth is discarded. Later tiles
      of the pass use these prepared clear values.
 
-The GPU has **one resident tile attachment set** of 1,024 RGB565 and 1,024
-D24 pixels in three native 512×32 RAMs. The color bank stores consecutive
+The GPU has **two resident tile attachment sets**, each of 1,024 RGB565 and
+1,024 D24 pixels in three native 512×32 RAMs (since 2026-12-02; one set
+before). The renderer draws a tile in one set while the store engine writes
+the previous tile back to SDRAM from the other (section 9). Within a set, the color bank stores consecutive
 pixels in the low and high halfwords. A fragment writes its halfword
 through the native byte enables. A paired rectangle writes either or both
 halfwords according to the two depth results. Each depth bank holds whole
@@ -854,9 +856,13 @@ supported draw configuration.
 
 ## 8. Texture and fragment pipelines
 
-The texture cache is direct mapped with **64 lines of 16 RGB565 texels**.
-One native 512×32 data bank holds eight little-endian texel pairs per
-line. The second native bank holds the 12-bit tags. The read edge latches
+The texture cache is direct mapped with **128 lines of 16 RGB565 texels**
+(4 KB, since 2026-12-02; 64 lines before). Line `n` (texel address >> 4)
+uses slot `n[6:0] ^ n[13:7]`, so the rows of a power-of-two pitch spread
+over the cache instead of sharing a few slots; the stored 11-bit tag
+`n[17:7]` and the slot identify the line exactly. Two native 512×32 data
+banks hold eight little-endian texel pairs per line, selected by the slot's
+top bit, and a third native bank holds the tags. The read edge latches
 the texel's parity alongside its response tag, so either halfword can use
 the same seven-edge hit pipeline with initiation interval one. Two
 registered 18×18 multipliers form pitched texture addresses.
@@ -1040,9 +1046,15 @@ have reached SDRAM when malformed input faults; recovery requires reuploading
 the affected resource. No second upload engine or additional BSRAM is present.
 
 Foreground uploads, passes and copies execute in host command order.
-Within a pass, a tile's store transfers are offered back to back without waiting for each
-completion, and the executor moves on to the next tile once the last one has
-been accepted. A tile's LOAD waits until no store is outstanding. At the end
+Since 2026-12-02 a separate **store engine** writes tiles back. When a tile's
+last reference is drawn, the executor hands the tile to the engine as soon as
+the engine is free, flips the attachment set and continues with the next
+tile's entry, clear and draws while the engine streams the finished set.
+The engine offers a tile's store transfers back to back without waiting for
+each completion, rewrites every pixel it reads with the clear value of its
+attachment (so later tiles on that set skip `TILE_INIT`), and owns SDRAM
+client 3 while busy. A tile's LOAD waits until the engine is idle and no
+store is outstanding, so passes that load attachments overlap less. At the end
 of a pass, a drain state waits for every store to complete before the
 attachments are marked valid and the command completes, so FENCE and PRESENT
 semantics are unchanged. An outstanding-store counter supplies the
@@ -1220,29 +1232,28 @@ simulation and synthesis. In synthesis, the wrappers bind actual Gowin `SDPB`, `
 does not clear stored RAM words; forbidden same-address read/write collisions
 are checked in simulation.
 
-The logical core RTL declares **36 native RAM banks** as follows, leaving
-ten of the device's 46 banks free (since 2026-12-01: the seed ROM packing
-freed two and, on 2026-12-02, the UV delay lines moved to flip-flops freed
-eight; all 46
-were used before).
+The logical core RTL declares **40 native RAM banks** as follows, leaving
+six of the device's 46 banks free. The seed ROM packing (2026-12-01) and the
+flip-flop UV delay lines (2026-12-02) freed ten banks; the second tile
+attachment set took three and the larger texture cache one.
 The scanout FIFO is in use.
 
 | Allocation | BSRAM banks |
 | --- | ---: |
-| Resident tile color/depth | 3 |
+| Resident tile color/depth, two sets | 6 |
 | Seven plane seed/X-step/Y-step coefficient pairs, 512×32 mode | 14 |
 | Fragment metadata/factors/results | 3 |
 | Reciprocal seed ROM, four 16-bit images packed in two 512×32 banks | 2 |
-| Texture-cache data and line tags | 2 |
+| Texture-cache data (two banks) and line tags | 3 |
 | Host RX/TX and two physical packet banks for three logical leases | 4 |
 | Shared SDRAM transaction data and byte-write masks | 3 |
 | Display FIFO | 2 |
 | Diagnostic reply staging | 1 |
 | COPY row and tile-reference staging | 1 |
 | Host upload chunk staging | 1 |
-| **Total** | **36** |
+| **Total** | **40** |
 
-The selected logical modes are **35 `SDPB` and one `SDPX9B`** banks. The seed
+The selected logical modes are **39 `SDPB` and one `SDPX9B`** banks. The seed
 ROM's four 256-entry 16-bit images (`base0..2`, `gradient`) previously used
 four banks in 16-bit mode; `scripts/rtl-generate-rom.py` now packs them as
 `{base1,base0}` and `{gradient,base2}` in two 32-bit banks with the same
@@ -1926,6 +1937,29 @@ gates and list only the 8 reset-release paths. The
 [functional report](../docs/hardware/tang20k-uv-ff-delays-functional.json)
 covers both. Neither image has been flashed or tested on the board.
 
+### Two tile sets and a 128-line texture cache (2026-12-02)
+
+The tile attachments are duplicated (section 9) and the texture cache grows
+from 64 to 128 lines with an XOR-hashed slot (section 7). BSRAM use rises
+to **40/46**: 39 `SDPB` and one `SDPX9B`, leaving six banks free.
+
+| Gowin version, placement/routing | Core Fmax | Host Fmax | Logic (synthesis) | Logic (placed) | Registers | BSRAM | Board gates |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| [V1.9.8.11, 1/2](../docs/hardware/tang20k-double-tile-v1908.json) | 51.060 MHz | 32.131 MHz | 19,432/20,736 | 19,825/20,736 | 9,119 | 40/46 | Pass |
+| V1.9.8.11, 0/0, 0/1, 0/2, 1/0, 1/1, 2/0, 2/1, 2/2 | – | – | – | – | – | – | 395 to 7,030 unrouted nets |
+| V1.9.11.03, 0/2 | – | – | – | – | – | – | 164 unrouted nets |
+
+Synthesis maps 15,047 LUTs, 4,184 ALUs and 29 SSRAMs. Only the older
+V1.9.8.11 at 1/2 routes, so `make tang20k` keeps it. The estimated core
+Fmax of 51.060 MHz leaves 0.66 MHz above the 50.4 MHz operating clock,
+and placed logic reaches 96%. The route verified 26 package pins, passed
+the core, pixel and host-capture gates and lists only the 8 reset-release
+paths. The
+[functional report](../docs/hardware/tang20k-double-tile-functional.json)
+covers it. An alternative that returned two UV delay lines to RAM built
+worse (V1.9.8.11 at 50.69 MHz with 100% logic) and was not kept. The image
+has not been flashed or tested on the board.
+
 ## 13. Simulator, reference and performance evidence
 
 | Implementation | Role |
@@ -2577,6 +2611,30 @@ scanout phase.
 New RTL self-test cases send unclipped rectangles behind the encoder and
 require fault 4 with no SDRAM write; the clip cases now go through the
 host clip helper and compare against the oracle's own clipping.
+
+### Two tile sets and a 128-line texture cache (2026-12-02)
+
+The board-profile `nano-gpu-rtl --benchmark` run, checked against SRR on
+every case, compares the flip-flop UV delay-line RTL with this change:
+
+| Case | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| Showcase scene | 3,159,102 | 2,772,736 | −12.2% |
+| Overdraw scene | 4,257,752 | 3,963,094 | −6.9% |
+| Icosahedron, full clear | 420,988 | 367,046 | −12.8% |
+| Icosahedron, SKIP and dirty tiles | 196,956 | 167,372 | −15.0% |
+| 400 vertex triangles, margin 0 | 5,676,916 | 4,957,012 | −12.7% |
+| 400 vertex triangles, margin 1 | 5,342,240 | 4,715,250 | −11.7% |
+| Flat kind-4 icosahedron | 416,938 | 370,864 | −11.1% |
+| Close-up spheres | 826,618 | 660,012 | −20.2% |
+| UI frame, clear color and depth | 1,424,014 | 1,029,412 | −27.7% |
+| UI frame, discard depth | 902,256 | 669,720 | −25.8% |
+
+The store of one tile now overlaps rendering of the next. Passes that load
+color or depth take 1.3% to 3.0% longer, because a load must wait until
+the previous tile's store has left the memory client. The 128-line cache
+alone cut the showcase by 3.9% and its texture stalls from about 626,000 to
+508,000 clocks.
 
 ## 14. Build, verify and reach the board
 

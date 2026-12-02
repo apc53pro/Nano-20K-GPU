@@ -16,6 +16,9 @@ module nano_tile_step_control_tb;
  wire tex_cfg_repeat_u,tex_cfg_repeat_v;wire tex_req_valid;wire signed[31:0]tex_req_x,tex_req_y;wire[5:0]tex_req_tag;
  wire tex_cfg_ready=1,tex_req_ready=1,tex_rsp_valid=0;wire[15:0]tex_rsp_texel=0;wire[5:0]tex_rsp_tag=0;
  wire tex_rsp_ready,tex_fault=0;
+ // Second attachment set and store port: unused here, drawing in set 0.
+ reg draw_set=0,st_re=0,st_write_pair=0;reg [1:0] st_we=0;reg [9:0] st_raddr=0,st_addr=0;
+ reg [31:0] st_color=0;reg [23:0] st_depth=0;wire [31:0] st_rcolor;wire [23:0] st_rdepth;
  nano_tile_renderer dut(.*);
 
  reg [31:0] record[0:79];
@@ -42,21 +45,21 @@ module nano_tile_step_control_tb;
   if(mode==1)begin
    // Decode native writes, preserving order within each adjacent RGB565 word.
    // Color and D24 must write the same lanes for this command.
-   lanes={dut.color_ram.wstrb[3],dut.color_ram.wstrb[1]}&{2{dut.color_ram.we}};
-   if(lanes!=={dut.depth_odd_ram.we,dut.depth_even_ram.we})
+   lanes={dut.attachment[0].color_ram.wstrb[3],dut.attachment[0].color_ram.wstrb[1]}&{2{dut.attachment[0].color_ram.we}};
+   if(lanes!=={dut.attachment[0].depth_odd_ram.we,dut.attachment[0].depth_even_ram.we})
     $fatal(1,"span%0d color/depth write lanes disagree at write%0d",span,writes);
-   if((|lanes)&&(dut.color_ram.wstrb!=={{2{lanes[1]}},{2{lanes[0]}}}))
+   if((|lanes)&&(dut.attachment[0].color_ram.wstrb!=={{2{lanes[1]}},{2{lanes[0]}}}))
     $fatal(1,"span%0d narrow color byte mask at write%0d",span,writes);
    for(lane=0;lane<2;lane=lane+1)if(lanes[lane])begin
     expected_addr=(start_y-448)*32+(start_x-608)+(writes/span)*32+(writes%span);
-    if(dut.color_ram.waddr!==expected_addr[9:1]||
-       dut.color_ram.wdata[16*lane +:16]!==16'h3102||lane[0]!==expected_addr[0]||
-       (lane==0&&(dut.depth_even_ram.waddr!==expected_addr[9:1]||
-                  dut.depth_even_ram.wdata!==32'h00123456))||
-       (lane==1&&(dut.depth_odd_ram.waddr!==expected_addr[9:1]||
-                  dut.depth_odd_ram.wdata!==32'h00123456)))
+    if(dut.attachment[0].color_ram.waddr!==expected_addr[9:1]||
+       dut.attachment[0].color_ram.wdata[16*lane +:16]!==16'h3102||lane[0]!==expected_addr[0]||
+       (lane==0&&(dut.attachment[0].depth_even_ram.waddr!==expected_addr[9:1]||
+                  dut.attachment[0].depth_even_ram.wdata!==32'h00123456))||
+       (lane==1&&(dut.attachment[0].depth_odd_ram.waddr!==expected_addr[9:1]||
+                  dut.attachment[0].depth_odd_ram.wdata!==32'h00123456)))
      $fatal(1,"span%0d height%0d write%0d word%0d lane%0d expected pixel%0d",
-      span,height,writes,dut.color_ram.waddr,lane,expected_addr);
+      span,height,writes,dut.attachment[0].color_ram.waddr,lane,expected_addr);
     writes=writes+1;
    end
   end else if(dut.color_we)writes=writes+1;

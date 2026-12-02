@@ -51,8 +51,7 @@ module nano_gpu_core #(
         S_REF_CMD=28, S_REF_DATA=29, S_REF_DONE=30,
         S_RECORD_CMD=31, S_RECORD_DATA=32, S_RECORD_DONE=33,
         S_DRAW_START=34, S_DRAW_WAIT=35,
-        S_STORE_CMD=36, S_STORE_PREFETCH=37,
-        S_STORE_WORD=41, S_STORE_DONE=42,
+        S_STORE_CMD=36,
         S_REPLY=44, S_REPLY_RAM_REQ=45, S_REPLY_RAM_WAIT=46,
         S_READ_CMD=47, S_READ_DATA=48, S_READ_BYTES=49, S_READ_DONE=50,
         S_COPY_VALIDATE=51, S_COPY_INIT_ADDR=52,
@@ -229,20 +228,40 @@ module nano_gpu_core #(
     // never reads tile RAM. A color word moves both RGB565 pixels together.
     reg transfer_depth;
     reg xfer_color, xfer_depth, store_constant;
-    // The tile write port is idle during STORE: each color pair or depth pixel
-    // read for a store can be rewritten with its clear value on the next edge. After
-    // a tile with draws, every cleared attachment already holds its clear
-    // value (tile_ram_clear), so later tiles of the pass skip TILE_INIT.
-    // Depth is cleared when it is read for its own store, or with color when
-    // depth is discarded.
-    reg tile_ram_clear, clear_back_valid, clear_back_pair;
-    reg [1:0] clear_back_we;
-    reg [9:0] clear_back_addr;
-    wire clear_back_color = !transfer_depth && clear_color_enable;
-    wire clear_back_depth = clear_depth_enable && (transfer_depth || depth_discard);
     wire xfer_last = row==31 && (transfer_depth || !xfer_depth);
-    wire row_word_last = beat=={transfer_depth,4'hf};
-    wire row_depth_request = transfer_depth && (state==S_LOAD_CMD || state==S_STORE_CMD);
+    // Two tile attachment sets (nano_tile_renderer draw_set). The executor
+    // draws the next tile in draw_set while the store engine below writes the
+    // finished one back from the other set. After a tile with draws, every
+    // cleared attachment of its set holds its clear value again
+    // (tile_ram_clear), so later tiles on that set skip TILE_INIT.
+    reg draw_set;
+    reg [1:0] tile_ram_clear;
+    // Store engine: the former STORE states, with their own counters, so a
+    // tile's write-back overlaps the next tile's entry, clear and draws. It
+    // owns SDRAM client 3 while busy; a tile LOAD waits for it. Each color
+    // pair or depth pixel it reads is rewritten with its clear value on the
+    // next edge: depth when read for its own store, or with color when depth
+    // is discarded. A constant store writes clear values without tile RAM.
+    localparam [1:0] ST_IDLE=0, ST_CMD=1, ST_PREFETCH=2, ST_WORD=3;
+    reg [1:0] st_state;
+    reg st_set, st_constant, st_transfer_depth, st_xfer_color, st_xfer_depth;
+    reg [4:0] st_row, st_beat, st_tile_x;
+    reg [3:0] st_tile_y;
+    reg st_clear_valid, st_clear_pair;
+    reg [1:0] st_clear_we;
+    reg [9:0] st_clear_addr;
+    reg st_re;
+    reg [9:0] st_raddr;
+    wire [31:0] st_rcolor;
+    wire [23:0] st_rdepth;
+    wire st_busy = st_state != ST_IDLE;
+    wire st_clear_color = !st_transfer_depth && clear_color_enable;
+    wire st_clear_depth = clear_depth_enable && (st_transfer_depth || depth_discard);
+    wire st_xfer_last = st_row==31 && (st_transfer_depth || !st_xfer_depth);
+    wire st_row_word_last = st_beat=={st_transfer_depth,4'hf};
+    wire [9:0] st_pixel_address = {st_row,st_transfer_depth ? st_beat : {st_beat[3:0],1'b0}};
+    wire row_depth_request = (transfer_depth && state==S_LOAD_CMD) ||
+        (st_transfer_depth && st_state==ST_CMD);
     reg [31:0] packed_word;
     reg [22:0] boot_address;
 
@@ -529,6 +548,9 @@ module nano_gpu_core #(
     wire [22:0] store_address = transfer_depth ? DEPTH_BASE+(current_row_pixel<<2) :
         color_base(target_id)+(current_row_pixel<<1);
     wire [9:0] store_pixel_address = {row,transfer_depth ? beat : {beat[3:0],1'b0}};
+    wire [22:0] st_row_pixel = global_pixel({st_tile_x,5'b0},{st_tile_y,5'b0}+{4'd0,st_row});
+    wire [22:0] st_store_address = st_transfer_depth ? DEPTH_BASE+(st_row_pixel<<2) :
+        color_base(target_id)+(st_row_pixel<<1);
 
     always @* begin
         mem_cmd_valid=0; mem_cmd_write=0; mem_cmd_addr=0; mem_cmd_words=0;
@@ -640,7 +662,7 @@ module nano_gpu_core #(
         S_LOAD_CMD: begin
             // Only after earlier tile stores complete: S_LOAD_DONE then
             // waits for this load's own completion.
-            mem_cmd_valid[3]=mem3_outstanding==0; mem_cmd_addr[69 +:23]=store_address;
+            mem_cmd_valid[3]=mem3_outstanding==0 && !st_busy; mem_cmd_addr[69 +:23]=store_address;
             mem_cmd_words[15 +:5]=16;
         end
         S_LOAD_DATA: begin
@@ -652,23 +674,6 @@ module nano_gpu_core #(
             if(mem_r_valid[3]) tile_pix_we=transfer_depth ? 2'b10 : 2'b01;
         end
         S_DRAW_START: tile_cmd_valid=1;
-        S_STORE_CMD: begin
-            mem_cmd_valid[3]=1; mem_cmd_write[3]=1; mem_cmd_addr[69 +:23]=store_address;
-            mem_cmd_words[15 +:5]=16;
-        end
-        // The tile RAM output holds a color pair or one selected depth
-        // pixel until the next read, so
-        // a stalled SDRAM fill simply withholds the following read enable.
-        S_STORE_PREFETCH: tile_pix_re=1;
-        S_STORE_WORD: begin
-            mem_w_valid[3]=1; mem_w_strb[12 +:4]=15;
-            if(store_constant) mem_w_data[96 +:32]=transfer_depth ? {8'd0,clear_depth} : {clear_color,clear_color};
-            else mem_w_data[96 +:32]=transfer_depth ? {8'd0,tile_pix_rdepth} : tile_pix_rcolor;
-            if(!store_constant && mem_w_ready[3] && !row_word_last) begin
-                tile_pix_re=1;
-                tile_pix_raddr=store_pixel_address+(transfer_depth ? 10'd1 : 10'd2);
-            end
-        end
         S_REPLY: begin
             response_valid=1;
             response_data=(reply_has_readback && reply_index>=36) ? reply_data_hold : reply_byte(reply_index);
@@ -705,13 +710,28 @@ module nano_gpu_core #(
         end
         default: begin end
         endcase
-        // Clear the pixel or pair read for STORE on the previous edge. No
-        // other tile write occurs during a store.
-        if(clear_back_valid) begin
-            tile_pix_we=clear_back_we; tile_pix_addr=clear_back_addr;
-            tile_pix_write_pair=clear_back_pair;
-            tile_pix_color={clear_color,clear_color}; tile_pix_depth=clear_depth;
+        // Store engine. Client 3 is otherwise idle while it runs: LOAD waits
+        // for it and BOOT precedes every pass. The tile RAM output holds a
+        // color pair or one selected depth pixel until the next read, so a
+        // stalled SDRAM fill simply withholds the following read enable.
+        st_re=0; st_raddr=st_pixel_address;
+        case(st_state)
+        ST_CMD: begin
+            mem_cmd_valid[3]=1; mem_cmd_write[3]=1; mem_cmd_addr[69 +:23]=st_store_address;
+            mem_cmd_words[15 +:5]=16;
         end
+        ST_PREFETCH: st_re=1;
+        ST_WORD: begin
+            mem_w_valid[3]=1; mem_w_strb[12 +:4]=15;
+            if(st_constant) mem_w_data[96 +:32]=st_transfer_depth ? {8'd0,clear_depth} : {clear_color,clear_color};
+            else mem_w_data[96 +:32]=st_transfer_depth ? {8'd0,st_rdepth} : st_rcolor;
+            if(!st_constant && mem_w_ready[3] && !st_row_word_last) begin
+                st_re=1;
+                st_raddr=st_pixel_address+(st_transfer_depth ? 10'd1 : 10'd2);
+            end
+        end
+        default: begin end
+        endcase
         // Stop issuing foreground work during recovery, but continue the
         // accepted payload/response handshakes so native transactions drain.
         if(abort_pending || fault_pending) begin
@@ -755,7 +775,10 @@ module nano_gpu_core #(
             skip_empty<=0; depth_keep<=0;
             clear_color<=0; clear_depth<=24'hffffff;
             xfer_color<=0; xfer_depth<=0; store_constant<=0;
-            tile_ram_clear<=0; clear_back_valid<=0; clear_back_pair<=0; clear_back_we<=0; clear_back_addr<=0;
+            tile_ram_clear<=0; draw_set<=0;
+            st_state<=ST_IDLE; st_set<=0; st_constant<=0; st_transfer_depth<=0;
+            st_xfer_color<=0; st_xfer_depth<=0; st_row<=0; st_beat<=0; st_tile_x<=0; st_tile_y<=0;
+            st_clear_valid<=0; st_clear_pair<=0; st_clear_we<=0; st_clear_addr<=0;
             descriptor_invalid<=0; setup_started<=0; last_reference<=0;
             record_followup_words<=16; record_length_bad<=0;
             table_address<=0; list_address<=0; record_address<=0; reference_count<=0; reference_index<=0; references_seen<=0;
@@ -783,9 +806,9 @@ module nano_gpu_core #(
             cycle_counter<=cycle_counter+1;
             pixel_phase<=pixel_phase+1; video_pixel_ce<=pixel_tick;
             renderer_reset<=0; host_abort<=0; host_cmd_pop<=0; tex_flush<=0;
-            clear_back_valid<=tile_pix_re && !store_constant && (clear_back_color || clear_back_depth);
-            clear_back_addr<=tile_pix_raddr; clear_back_we<={clear_back_depth,clear_back_color};
-            clear_back_pair<=!transfer_depth;
+            st_clear_valid<=st_re && !st_constant && (st_clear_color || st_clear_depth);
+            st_clear_addr<=st_raddr; st_clear_we<={st_clear_depth,st_clear_color};
+            st_clear_pair<=!st_transfer_depth;
             // Classify the first registered record word while the rest of
             // the first burst arrives. Consuming the reference checks alignment
             // and the first 64 bytes, so only the upper bound remains here.
@@ -823,8 +846,33 @@ module nano_gpu_core #(
                 if(!valid_heap(active_reference_pointer,33'd64,1)) raise_fault(3);
                 last_reference<=next_reference_is_last;
             end
+            // Store engine: every attachment streams one SDRAM word per
+            // accepted edge, and the next burst is requested as soon as this
+            // one is staged (its completion arrives later, mem3_outstanding).
+            // It keeps feeding a granted burst through recovery, while new
+            // commands are withheld, and is reset when recovery begins.
+            case(st_state)
+            ST_CMD: if(mem_cmd_ready[3]) begin
+                st_beat<=0; st_state<=st_constant ? ST_WORD : ST_PREFETCH;
+            end
+            ST_PREFETCH: st_state<=ST_WORD;
+            ST_WORD: if(mem_w_ready[3]) begin
+                if(st_row_word_last) begin
+                    if(st_xfer_last) begin
+                        // Every burst is staged: the set may be drawn again.
+                        if(!st_constant) tile_ram_clear[st_set]<=1;
+                        st_state<=ST_IDLE;
+                    end else begin
+                        if(!st_transfer_depth && st_xfer_depth) st_transfer_depth<=1;
+                        else begin st_row<=st_row+1; st_transfer_depth<=!st_xfer_color; end
+                        st_state<=ST_CMD;
+                    end
+                end else st_beat<=st_beat+1;
+            end
+            default: begin end
+            endcase
             if(abort_pending && !tile_busy && foreground_quiet && pending_memory[5:1]==0) begin
-                state<=S_RECOVER; renderer_reset<=1; host_abort<=1;
+                state<=S_RECOVER; renderer_reset<=1; host_abort<=1; st_state<=ST_IDLE;
                 abort_pending<=0; fault_pending<=0; fault_code<=0;
                 completed_sequence<=0; fence_token<=0; present_token<=0;
                 pass_active<=0; copy_active<=0; sealed<=0;
@@ -832,7 +880,7 @@ module nano_gpu_core #(
                 if(epoch==32'hffffffff) begin fault_pending<=1; fault_code<=8'hff; state<=S_FAULT; host_abort<=0; end
                 else epoch<=epoch+1;
             end else if(fault_pending && foreground_quiet && pending_memory[5:1]==0) begin
-                state<=S_FAULT; renderer_reset<=1;
+                state<=S_FAULT; renderer_reset<=1; st_state<=ST_IDLE;
             end else begin
                 // The pending PRESENT swaps at vertical blank whatever the
                 // executor is doing: only WRITE_HEAP can run meanwhile, and it
@@ -1139,7 +1187,7 @@ module nano_gpu_core #(
                             store_constant<=0;
                             xfer_color<=!clear_color_enable; xfer_depth<=!clear_depth_enable;
                             transfer_depth<=clear_color_enable;
-                            if((clear_color_enable || clear_depth_enable) && !tile_ram_clear) state<=S_TILE_INIT;
+                            if((clear_color_enable || clear_depth_enable) && !tile_ram_clear[draw_set]) state<=S_TILE_INIT;
                             else if(clear_color_enable && clear_depth_enable) state<=S_REF_CMD;
                             else state<=S_LOAD_CMD;
                         end
@@ -1150,7 +1198,9 @@ module nano_gpu_core #(
                         if(clear_color_enable && clear_depth_enable) state<=S_REF_CMD; else state<=S_LOAD_CMD;
                     end else clear_pair_index<=clear_pair_index+1'b1;
                 end
-                S_LOAD_CMD: if(mem_cmd_ready[3]) begin beat<=0; state<=S_LOAD_DATA; end
+                // Only this LOAD's own handshake: while the store engine owns
+                // client 3, its accepted commands must not advance the load.
+                S_LOAD_CMD: if(mem_cmd_ready[3] && mem3_outstanding==0 && !st_busy) begin beat<=0; state<=S_LOAD_DATA; end
                 S_LOAD_DATA: if(mem_r_valid[3]) begin
                     beat<=beat+1;
                     if(mem_r_last[3]) state<=S_LOAD_DONE;
@@ -1188,26 +1238,16 @@ module nano_gpu_core #(
                 end
                 S_DRAW_START: if(tile_cmd_ready) state<=S_DRAW_WAIT;
                 S_DRAW_WAIT: if(tile_done || !tile_busy) finish_reference();
-                S_STORE_CMD: if(mem_cmd_ready[3]) begin
-                    beat<=0; state<=store_constant ? S_STORE_WORD : S_STORE_PREFETCH;
-                end
-                S_STORE_PREFETCH: state<=S_STORE_WORD;
-                // Every attachment streams one SDRAM word per accepted edge.
-                // The next burst is requested as soon as this one is staged: its
-                // completion arrives later (mem3_outstanding).
-                S_STORE_WORD: if(mem_w_ready[3]) begin
-                    if(row_word_last) begin
-                        if(xfer_last) state<=S_STORE_DONE;
-                        else begin next_transfer(); state<=S_STORE_CMD; end
-                    end else beat<=beat+1;
-                end
-                // Every burst of this tile is staged, so its tile RAM may be
-                // reused; the stores themselves may still be finishing.
-                S_STORE_DONE: begin
-                    if(!store_constant) tile_ram_clear<=1;
+                // Hand the finished tile to the store engine once it is free,
+                // and draw the next tile in the other attachment set.
+                S_STORE_CMD: if(!st_busy) begin
+                    st_state<=ST_CMD; st_set<=draw_set; st_constant<=store_constant;
+                    st_transfer_depth<=transfer_depth; st_xfer_color<=xfer_color; st_xfer_depth<=xfer_depth;
+                    st_row<=0; st_beat<=0; st_tile_x<=tile_x_index; st_tile_y<=tile_y_index;
+                    if(!store_constant) draw_set<=!draw_set;
                     next_tile();
                 end
-                S_PASS_DRAIN: if(mem3_outstanding==0) begin
+                S_PASS_DRAIN: if(mem3_outstanding==0 && !st_busy) begin
                     color_valid[target_id]<=1; depth_valid<=!depth_discard && (!skip_empty || depth_keep); pass_active<=0;
                     complete_command();
                 end
@@ -1400,6 +1440,9 @@ module nano_gpu_core #(
         .pix_we(tile_pix_we),.pix_write_pair(tile_pix_write_pair),
         .pix_addr(tile_pix_addr),.pix_color(tile_pix_color),.pix_depth(tile_pix_depth),
         .pix_re(tile_pix_re),.pix_raddr(tile_pix_raddr),.pix_rvalid(tile_pix_rvalid),.pix_rcolor(tile_pix_rcolor),.pix_rdepth(tile_pix_rdepth),
+        .draw_set(draw_set),.st_re(st_re),.st_raddr(st_raddr),
+        .st_we(st_clear_valid ? st_clear_we : 2'b00),.st_addr(st_clear_addr),.st_write_pair(st_clear_pair),
+        .st_color({clear_color,clear_color}),.st_depth(clear_depth),.st_rcolor(st_rcolor),.st_rdepth(st_rdepth),
         .tex_flush(tex_flush),.tex_cfg_valid(tex_cfg_valid),.tex_cfg_ready(tex_cfg_ready),.tex_cfg_base(tex_cfg_base),
         .tex_cfg_width(tex_cfg_width),.tex_cfg_height(tex_cfg_height),.tex_cfg_pitch(tex_cfg_pitch),.tex_cfg_repeat_u(tex_cfg_repeat_u),.tex_cfg_repeat_v(tex_cfg_repeat_v),
         .tex_req_valid(tex_req_valid),.tex_req_ready(tex_req_ready),.tex_req_x(tex_req_x),.tex_req_y(tex_req_y),.tex_req_tag(tex_req_tag),

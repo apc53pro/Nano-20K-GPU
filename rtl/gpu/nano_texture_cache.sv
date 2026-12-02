@@ -49,7 +49,8 @@ module nano_texture_cache (
     reg [10:0] width, height;
     reg repeat_u, repeat_v;
     reg [23:0] extent;
-    reg [63:0] line_valid;
+    // 128 lines of 16 texels (eight paired words) in two native 512x32 banks.
+    reg [127:0] line_valid;
     // Configuration is held by its producer until cfg_ready. First retain the
     // shifted allocation and independent field checks, then check its end in
     // a separate clock. Activation still occurs only on the ready/valid edge.
@@ -70,23 +71,31 @@ module nano_texture_cache (
     reg [5:0] linear_tag;
     reg lookup_valid;
     reg [9:0] lookup_address;
+    reg [6:0] lookup_slot;
     reg [5:0] lookup_tag;
-    reg read_pending, read_texel_odd;
+    reg read_pending, read_texel_odd, read_bank;
     reg [5:0] read_tag;
 
     reg [21:0] miss_line;
-    reg [5:0] miss_slot;
-    reg [11:0] miss_tag;
+    reg [6:0] miss_slot;
+    reg [10:0] miss_tag;
     reg [3:0] read_words;
     reg [3:0] received_words;
     reg [3:0] refill_word_index;
     reg done_seen;
 
     wire output_advance = !rsp_valid || rsp_ready;
-    wire [5:0] linear_slot = linear_address[9:4];
-    wire [11:0] linear_line_tag = linear_address[21:10];
+    // Line n (texel address >> 4) uses slot n[6:0] ^ n[13:7]: rows of a
+    // power-of-two pitch spread over the cache instead of sharing a few
+    // slots. The tag n[17:7] and the slot recover n exactly.
+    function [6:0] line_slot;
+        input [17:0] line;
+        begin line_slot = line[6:0] ^ line[13:7]; end
+    endfunction
+    wire [6:0] linear_slot = line_slot(linear_address[21:4]);
+    wire [10:0] linear_line_tag = linear_address[21:11];
     wire [15:0] tag_data;
-    wire [11:0] observed_tag = refill_forward ? miss_tag : tag_data[11:0];
+    wire [10:0] observed_tag = refill_forward ? miss_tag : tag_data[10:0];
     wire line_hit = line_valid[linear_slot] && observed_tag == linear_line_tag;
     wire advance = state == RUN && output_advance && (!linear_valid || line_hit);
     wire pipeline_empty = !(|multiply_valid) && !linear_valid && !lookup_valid &&
@@ -180,12 +189,20 @@ module nano_texture_cache (
     wire cache_write_enable = (accepting_word || refill_padding) && !reset && !mem_error;
     wire [31:0] cache_write_data = accepting_word ? mem_r_data : 32'd0;
     wire cache_read_enable = state == RUN && output_advance && lookup_valid;
-    wire [31:0] cache_data;
-    nano_sdp32 cache_ram (
-        .wclk(clk), .wce(1'b1), .we(cache_write_enable),
-        .waddr({miss_slot,refill_word_index[2:0]}), .wdata(cache_write_data),
-        .rclk(clk), .rce(1'b1), .re(cache_read_enable), .raddr(lookup_address[9:1]),
-        .reset_output(reset), .rdata(cache_data));
+    wire [31:0] cache_data_low, cache_data_high;
+    wire [31:0] cache_data = read_bank ? cache_data_high : cache_data_low;
+    nano_sdp32 cache_ram_low (
+        .wclk(clk), .wce(1'b1), .we(cache_write_enable && !miss_slot[6]),
+        .waddr({miss_slot[5:0],refill_word_index[2:0]}), .wdata(cache_write_data),
+        .rclk(clk), .rce(1'b1), .re(cache_read_enable),
+        .raddr({lookup_slot[5:0],lookup_address[3:1]}),
+        .reset_output(reset), .rdata(cache_data_low));
+    nano_sdp32 cache_ram_high (
+        .wclk(clk), .wce(1'b1), .we(cache_write_enable && miss_slot[6]),
+        .waddr({miss_slot[5:0],refill_word_index[2:0]}), .wdata(cache_write_data),
+        .rclk(clk), .rce(1'b1), .re(cache_read_enable),
+        .raddr({lookup_slot[5:0],lookup_address[3:1]}),
+        .reset_output(reset), .rdata(cache_data_high));
 
     wire [23:0] miss_byte_offset = {1'b0,miss_line,1'b0};
     wire [23:0] remaining_bytes = extent - miss_byte_offset;
@@ -208,9 +225,9 @@ module nano_texture_cache (
         !fault && !wrong_last && !early_done;
     nano_sdp16 tag_ram (
         .wclk(clk), .wce(1'b1), .we(publish_tag),
-        .waddr({4'b0,miss_slot}), .wdata({4'b0,miss_tag}),
+        .waddr({3'b0,miss_slot}), .wdata({5'b0,miss_tag}),
         .rclk(clk), .rce(1'b1), .re(advance && multiply_valid[2] && !reset && !flush),
-        .raddr({4'b0,address_sum[9:4]}), .reset_output(reset), .rdata(tag_data));
+        .raddr({3'b0,line_slot(address_sum[21:4])}), .reset_output(reset), .rdata(tag_data));
     integer i;
     always @(posedge clk) begin
         if (reset) begin
@@ -219,7 +236,8 @@ module nano_texture_cache (
             cfg_phase <= CFG_IDLE; cfg_extent_words <= 0;
             cfg_fields_ok <= 0; cfg_range_ok <= 0; cfg_changed <= 0;
             line_valid <= 0; refill_forward <= 0; multiply_valid <= 0; linear_valid <= 0;
-            lookup_valid <= 0; read_pending <= 0; read_texel_odd <= 0; rsp_valid <= 0;
+            lookup_valid <= 0; read_pending <= 0; read_texel_odd <= 0; read_bank <= 0; rsp_valid <= 0;
+            lookup_slot <= 0;
             rsp_texel <= 0; rsp_tag <= 0; fault <= 0;
             linear_address <= 0; linear_tag <= 0; lookup_address <= 0; lookup_tag <= 0;
             read_tag <= 0; miss_line <= 0; miss_slot <= 0; miss_tag <= 0;
@@ -270,11 +288,13 @@ module nano_texture_cache (
             if (state == RUN && output_advance) begin
                 if (lookup_valid) begin
                     read_pending <= 1; read_texel_odd <= lookup_address[0];
+                    read_bank <= lookup_slot[6];
                     read_tag <= lookup_tag; lookup_valid <= 0;
                 end
                 if (linear_valid) begin
                     if (line_hit) begin
                         lookup_address <= linear_address[9:0];
+                        lookup_slot <= linear_slot;
                         lookup_tag <= linear_tag; lookup_valid <= 1;
                     end else begin
                         miss_line <= {linear_address[21:4],4'd0};

@@ -14,6 +14,9 @@ module nano_tile_short_record_tb;
  wire tex_cfg_ready=1,tex_fault=0,tex_rsp_ready;
  reg tex_rsp_valid=0;reg [15:0]tex_rsp_texel=0;reg [5:0]tex_rsp_tag=0;
  wire tex_req_ready=!tex_rsp_valid||tex_rsp_ready;
+ // Second attachment set and store port: unused here, drawing in set 0.
+ reg draw_set=0,st_re=0,st_write_pair=0;reg [1:0] st_we=0;reg [9:0] st_raddr=0,st_addr=0;
+ reg [31:0] st_color=0;reg [23:0] st_depth=0;wire [31:0] st_rcolor;wire [23:0] st_rdepth;
  nano_tile_renderer dut(.*);
  reg [31:0]record[0:79];reg [15:0]expected_color[0:1023];reg [23:0]expected_depth[0:1023];
  integer i,p,xp,yp,steps,short_cases=0,pixel_checks=0,texture_requests=0,keyed_pixels=0;

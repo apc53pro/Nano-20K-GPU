@@ -18,6 +18,9 @@ module nano_tile_testbench;
  reg repeat_u=0,repeat_v=0;reg[15:0]image[0:63];
  wire tex_cfg_ready=cycles%7!=0;
  wire tex_req_ready=!active&&!tex_rsp_valid&&(cycles%3!=0);
+ // Second attachment set and store port: unused here, drawing in set 0.
+ reg draw_set=0,st_re=0,st_write_pair=0;reg [1:0] st_we=0;reg [9:0] st_raddr=0,st_addr=0;
+ reg [31:0] st_color=0;reg [23:0] st_depth=0;wire [31:0] st_rcolor;wire [23:0] st_rdepth;
  nano_tile_renderer dut(.*);
  integer ix,iy,penultimate_stalls=0,row_end_stalls=0;
  always@(posedge clk)begin

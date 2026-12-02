@@ -21,6 +21,15 @@ module nano_tile_renderer (
     // depth remains selected by the parity of the accepted read address.
     output reg pix_rvalid, output wire [31:0] pix_rcolor,
     output wire [23:0] pix_rdepth,
+    // Two attachment sets. Drawing and the pix_* port use draw_set; the
+    // store port (st_*) reads and clears the other set, so the core writes a
+    // finished tile back to SDRAM while the next one renders. The core flips
+    // draw_set only between tiles, while this renderer is idle.
+    input wire draw_set,
+    input wire st_re, input wire [9:0] st_raddr,
+    input wire [1:0] st_we, input wire [9:0] st_addr, input wire st_write_pair,
+    input wire [31:0] st_color, input wire [23:0] st_depth,
+    output wire [31:0] st_rcolor, output wire [23:0] st_rdepth,
     input wire tex_flush,
     output wire tex_cfg_valid, input wire tex_cfg_ready,
     output wire [22:0] tex_cfg_base, output wire [10:0] tex_cfg_width,
@@ -327,7 +336,9 @@ module nano_tile_renderer (
     wire [9:0] fragment_address;
     wire [23:0] fragment_depth;
     wire [15:0] fragment_color;
-    wire [31:0] ram_color,ram_depth_even,ram_depth_odd;
+    wire [31:0] set_color [0:1], set_depth_even [0:1], set_depth_odd [0:1];
+    wire [31:0] ram_color=set_color[draw_set];
+    wire [31:0] ram_depth_even=set_depth_even[draw_set], ram_depth_odd=set_depth_odd[draw_set];
     reg depth_read_odd;
     wire [23:0] stored_depth=depth_read_odd?ram_depth_odd[23:0]:ram_depth_even[23:0];
     wire fast_commit=pending&&(!depth_test||depth_pass(pending_depth,stored_depth))&&!fault&&!reset;
@@ -359,21 +370,48 @@ module nano_tile_renderer (
     always @(posedge clk)
         if(reset)depth_read_odd<=0;
         else if(depth_re)depth_read_odd<=read_addr[0];
-    nano_sdp32_masked color_ram(.wclk(clk),.wce(1'b1),.we(color_we),.wstrb(color_lanes),
-        .waddr(write_addr[9:1]),.wdata(color_write_word),
-        .rclk(clk),.rce(1'b1),.re(external_re),.raddr(read_addr[9:1]),.reset_output(reset),.rdata(ram_color));
+    // Store side: color pairs or single depth pixels, as the core's former
+    // external port read and cleared them, on the set that is not drawing.
+    wire st_write=(|st_we)&&!reset;
+    wire st_write_even=st_write_pair||!st_addr[0];
+    wire st_write_odd=st_write_pair||st_addr[0];
+    wire [3:0] st_color_lanes={{2{st_we[0]&&st_write_odd}},{2{st_we[0]&&st_write_even}}};
+    wire [31:0] st_color_word=st_write_pair?st_color:{st_color[15:0],st_color[15:0]};
+    reg st_read_odd;
+    always @(posedge clk)
+        if(reset)st_read_odd<=0;
+        else if(st_re)st_read_odd<=st_raddr[0];
     // Each depth bank owns one pixel parity. Thus reading the next pixel
     // while committing the preceding one never introduces a same-word
     // collision: equal bank/address still means the same original pixel.
     // Pair clearing and paired rectangles can use both ports together.
-    nano_sdp32_masked depth_even_ram(.wclk(clk),.wce(1'b1),.we(depth_primary_we&&write_even),
-        .wstrb(4'b1111),.waddr(write_addr[9:1]),.wdata({8'b0,write_depth}),
-        .rclk(clk),.rce(1'b1),.re(depth_re&&!read_addr[0]),.raddr(read_addr[9:1]),
-        .reset_output(reset),.rdata(ram_depth_even));
-    nano_sdp32_masked depth_odd_ram(.wclk(clk),.wce(1'b1),.we((depth_primary_we&&write_odd)||depth_odd_extra),
-        .wstrb(4'b1111),.waddr(write_addr[9:1]),.wdata({8'b0,write_depth}),
-        .rclk(clk),.rce(1'b1),.re((depth_re&&read_addr[0])||(sample_re&&rectangle_pair)),.raddr(read_addr[9:1]),
-        .reset_output(reset),.rdata(ram_depth_odd));
+    generate for(genvar set=0;set<2;set=set+1) begin:attachment
+        wire drawing=draw_set==set;
+        nano_sdp32_masked color_ram(.wclk(clk),.wce(1'b1),
+            .we(drawing?color_we:(st_write&&st_we[0])),
+            .wstrb(drawing?color_lanes:st_color_lanes),
+            .waddr(drawing?write_addr[9:1]:st_addr[9:1]),
+            .wdata(drawing?color_write_word:st_color_word),
+            .rclk(clk),.rce(1'b1),.re(drawing?external_re:st_re),
+            .raddr(drawing?read_addr[9:1]:st_raddr[9:1]),.reset_output(reset),.rdata(set_color[set]));
+        nano_sdp32_masked depth_even_ram(.wclk(clk),.wce(1'b1),
+            .we(drawing?(depth_primary_we&&write_even):(st_write&&st_we[1]&&st_write_even)),
+            .wstrb(4'b1111),.waddr(drawing?write_addr[9:1]:st_addr[9:1]),
+            .wdata(drawing?{8'b0,write_depth}:{8'b0,st_depth}),
+            .rclk(clk),.rce(1'b1),.re(drawing?(depth_re&&!read_addr[0]):(st_re&&!st_raddr[0])),
+            .raddr(drawing?read_addr[9:1]:st_raddr[9:1]),
+            .reset_output(reset),.rdata(set_depth_even[set]));
+        nano_sdp32_masked depth_odd_ram(.wclk(clk),.wce(1'b1),
+            .we(drawing?((depth_primary_we&&write_odd)||depth_odd_extra):(st_write&&st_we[1]&&st_write_odd)),
+            .wstrb(4'b1111),.waddr(drawing?write_addr[9:1]:st_addr[9:1]),
+            .wdata(drawing?{8'b0,write_depth}:{8'b0,st_depth}),
+            .rclk(clk),.rce(1'b1),
+            .re(drawing?((depth_re&&read_addr[0])||(sample_re&&rectangle_pair)):(st_re&&st_raddr[0])),
+            .raddr(drawing?read_addr[9:1]:st_raddr[9:1]),
+            .reset_output(reset),.rdata(set_depth_odd[set]));
+    end endgenerate
+    assign st_rcolor=set_color[!draw_set];
+    assign st_rdepth=st_read_odd?set_depth_odd[!draw_set][23:0]:set_depth_even[!draw_set][23:0];
     assign pix_rcolor=ram_color;
     assign pix_rdepth=stored_depth;
     assign busy=(state!=IDLE)&&(state!=FAILED)&&!fault;

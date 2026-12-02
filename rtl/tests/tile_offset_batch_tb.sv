@@ -37,6 +37,9 @@ module nano_tile_offset_batch_tb;
     reg [5:0] tex_rsp_tag=0;
     wire [15:0] tex_rsp_texel=TEXTURE_COLOR;
     wire tex_req_ready=!tex_rsp_valid||tex_rsp_ready;
+ // Second attachment set and store port: unused here, drawing in set 0.
+ reg draw_set=0,st_re=0,st_write_pair=0;reg [1:0] st_we=0;reg [9:0] st_raddr=0,st_addr=0;
+ reg [31:0] st_color=0;reg [23:0] st_depth=0;wire [31:0] st_rcolor;wire [23:0] st_rdepth;
     nano_tile_renderer dut(.*);
 
     reg [31:0] record [0:79];

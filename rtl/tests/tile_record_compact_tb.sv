@@ -5,7 +5,8 @@
 module nano_tile_record_compact_tb;
  reg clk=0,reset=0,cmd_word_we=0,cmd_valid=0;
  reg [6:0]cmd_word_index=0;reg[31:0]cmd_word_data=0;
- nano_tile_renderer dut(.clk(clk),.reset(reset),.cmd_word_we(cmd_word_we),
+ nano_tile_renderer dut(.draw_set(1'b0),.st_re(1'b0),.st_raddr(10'd0),.st_we(2'd0),.st_addr(10'd0),.st_write_pair(1'b0),.st_color(32'd0),.st_depth(24'd0),
+    .clk(clk),.reset(reset),.cmd_word_we(cmd_word_we),
   .cmd_word_index(cmd_word_index),.cmd_word_data(cmd_word_data),.cmd_valid(cmd_valid),
   .cmd_tile_x(10'd0),.cmd_tile_y(9'd0),.pix_we(2'b00),.pix_addr(10'd0),
   .pix_write_pair(1'b0),.pix_color(32'd0),.pix_depth(24'd0),.pix_re(1'b0),.pix_raddr(10'd0),

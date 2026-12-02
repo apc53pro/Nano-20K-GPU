@@ -188,7 +188,7 @@ module texture_cache_tb;
         if(watch_refill)begin
             if(mem_done)refill_completed=1;
             if(mem_r_valid)begin
-                if(!mem_r_ready||!dut.cache_ram.we)
+                if(!mem_r_ready||!dut.cache_write_enable)
                     $fatal(1,"cache failed to accept and store one SDRAM word on its response edge");
                 if(refill_beats!=0&&
                     ((!bubble_words&&cycle!=last_refill_cycle+1)||(bubble_words&&cycle<=last_refill_cycle+1)))
@@ -196,7 +196,7 @@ module texture_cache_tb;
                 last_refill_cycle=cycle;
                 refill_beats=refill_beats+1;
             end
-            if(dut.cache_ram.we)begin
+            if(dut.cache_write_enable)begin
                 expected_write_word=0;
                 if(refill_writes<expected_refill_words)begin
                     if(!mem_r_valid||!mem_r_ready)
@@ -205,10 +205,11 @@ module texture_cache_tb;
                         texel(expected_refill_base+4*refill_writes+2),
                         texel(expected_refill_base+4*refill_writes)};
                 end else padded_writes=padded_writes+1;
-                if(dut.cache_ram.wdata!==expected_write_word||dut.cache_ram.waddr!==refill_writes[8:0]||
+                // The line's slot is hashed; its eight words fill in order.
+                if(dut.cache_write_data!==expected_write_word||dut.refill_word_index[2:0]!==refill_writes[2:0]||
                     refill_writes>=8)
                     $fatal(1,"refill store %0d address/data mismatch: %0d/%h wanted %h",
-                        refill_writes,dut.cache_ram.waddr,dut.cache_ram.wdata,expected_write_word);
+                        refill_writes,dut.refill_word_index,dut.cache_write_data,expected_write_word);
                 refill_writes=refill_writes+1;
             end
             if((dut.publish_tag||rsp_valid)&&

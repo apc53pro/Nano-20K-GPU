@@ -17,6 +17,9 @@ module nano_tile_coefficient_throughput_tb;
  reg[6:0]rv=0;reg[5:0]rt[0:6];reg[15:0]rd[0:6];
  assign tex_rsp_valid=rv[6];assign tex_rsp_tag=rt[6];assign tex_rsp_texel=rd[6];
  assign tex_req_ready=!rv[6]||tex_rsp_ready;
+ // Second attachment set and store port: unused here, drawing in set 0.
+ reg draw_set=0,st_re=0,st_write_pair=0;reg [1:0] st_we=0;reg [9:0] st_raddr=0,st_addr=0;
+ reg [31:0] st_color=0;reg [23:0] st_depth=0;wire [31:0] st_rcolor;wire [23:0] st_rdepth;
  nano_tile_renderer dut(.*);
  reg[31:0]record[0:79];integer i,j,kind,steps,got=0,accept_run=0,max_accept=0,commit_run=0,max_commit=0;
  always@(posedge clk)begin

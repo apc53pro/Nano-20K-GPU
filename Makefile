@@ -47,9 +47,9 @@ tang20k-test:
 	$(PYTHON) scripts/check-tang20k.py --build-dir "$(BUILD_DIR)/tang20k"
 
 # Board image: Gowin EDA (see AGENTS.md). GOWIN_SH overrides the gw_sh path.
-# Flip-flop UV delay lines (36/46 BSRAM). Only V1.9.8.11 at placement/
-# routing 1/2 (54.304 MHz estimated core Fmax) and V1.9.11.03 at 0/2
-# (53.304 MHz) routed; the faster one is kept (AGENTS.md).
+# Two tile attachment sets and a 128-line texture cache (40/46 BSRAM).
+# Only V1.9.8.11 at placement/routing 1/2 routes (51.060 MHz estimated core
+# Fmax); V1.9.11.03 and the other V1.9.8.11 pairs leave nets unrouted.
 GOWIN_SH ?= C:/Gowin/Gowin_V1.9.8.11_Education/IDE/bin/gw_sh.exe
 # Placement/routing options of the published image (a build choice, not a
 # hardware mode). Option 2/1 left the current design over its timing budget.
