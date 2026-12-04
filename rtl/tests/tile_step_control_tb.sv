@@ -43,23 +43,24 @@ module nano_tile_step_control_tb;
    end else candidates=candidates+1;
   end
   if(mode==1)begin
-   // Decode native writes, preserving order within each adjacent RGB565 word.
-   // Color and D24 must write the same lanes for this command.
-   lanes={dut.attachment[0].color_ram.wstrb[3],dut.attachment[0].color_ram.wstrb[1]}&{2{dut.attachment[0].color_ram.we}};
+   // Decode native writes, preserving order within each adjacent pixel pair.
+   // Color and D24 must write the same pixel banks for this command.
+   lanes={dut.attachment[0].color_odd_ram.we,dut.attachment[0].color_even_ram.we};
    if(lanes!=={dut.attachment[0].depth_odd_ram.we,dut.attachment[0].depth_even_ram.we})
     $fatal(1,"span%0d color/depth write lanes disagree at write%0d",span,writes);
-   if((|lanes)&&(dut.attachment[0].color_ram.wstrb!=={{2{lanes[1]}},{2{lanes[0]}}}))
-    $fatal(1,"span%0d narrow color byte mask at write%0d",span,writes);
    for(lane=0;lane<2;lane=lane+1)if(lanes[lane])begin
     expected_addr=(start_y-448)*32+(start_x-608)+(writes/span)*32+(writes%span);
-    if(dut.attachment[0].color_ram.waddr!==expected_addr[9:1]||
-       dut.attachment[0].color_ram.wdata[16*lane +:16]!==16'h3102||lane[0]!==expected_addr[0]||
-       (lane==0&&(dut.attachment[0].depth_even_ram.waddr!==expected_addr[9:1]||
+    if(lane[0]!==expected_addr[0]||
+       (lane==0&&(dut.attachment[0].color_even_ram.waddr!=={1'b0,expected_addr[9:1]}||
+                  dut.attachment[0].color_even_ram.wdata!==16'h3102||
+                  dut.attachment[0].depth_even_ram.waddr!==expected_addr[9:1]||
                   dut.attachment[0].depth_even_ram.wdata!==32'h00123456))||
-       (lane==1&&(dut.attachment[0].depth_odd_ram.waddr!==expected_addr[9:1]||
+       (lane==1&&(dut.attachment[0].color_odd_ram.waddr!=={1'b0,expected_addr[9:1]}||
+                  dut.attachment[0].color_odd_ram.wdata!==16'h3102||
+                  dut.attachment[0].depth_odd_ram.waddr!==expected_addr[9:1]||
                   dut.attachment[0].depth_odd_ram.wdata!==32'h00123456)))
-     $fatal(1,"span%0d height%0d write%0d word%0d lane%0d expected pixel%0d",
-      span,height,writes,dut.attachment[0].color_ram.waddr,lane,expected_addr);
+     $fatal(1,"span%0d height%0d write%0d lane%0d expected pixel%0d",
+      span,height,writes,lane,expected_addr);
     writes=writes+1;
    end
   end else if(dut.color_we)writes=writes+1;

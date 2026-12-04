@@ -39,8 +39,7 @@ def main():
     rtl = [ROOT / name for name in (
         "rtl/gpu/nano_sdp16.sv", "rtl/uv_mult.v", "rtl/uv_pipeline.v",
         "rtl/gpu/nano_fragment_pipeline.sv", "rtl/gpu/nano_tile_renderer.sv",
-        "rtl/gpu/nano_sdp32.sv", "rtl/gpu/nano_sdp36.sv", "rtl/gpu/nano_triangle_setup.sv",
-        "rtl/gpu/nano_sdp32_masked.sv")]
+        "rtl/gpu/nano_sdp32.sv", "rtl/gpu/nano_sdp36.sv", "rtl/gpu/nano_triangle_setup.sv")]
     tests = [ROOT / "rtl/tests" / name for name in (
         "generate_tile_vectors.cpp", "tile_renderer_tb.sv",
         "tile_renderer_fault_tb.sv", "fragment_throughput_tb.sv",
@@ -308,20 +307,6 @@ def main():
                       "no_attachment_or_texture_requests": True}
             print(match[0], flush=True)
         results.append(result)
-
-    collision_top = "nano_sdp32_masked_collision_tb"
-    collision_binary = build / (collision_top + ".vvp")
-    HDL["run"](HDL["tool"]("iverilog") + ["-g2012", "-s", collision_top, "-o", str(collision_binary)] +
-               [str(rtl[-1]), str(tests[14])], build / (collision_top + "-compile.log"))
-    collision = subprocess.run(HDL["tool"]("vvp") + [str(collision_binary)],
-                               cwd=ROOT, env=HDL["environment"](), text=True, capture_output=True, check=False)
-    collision_output = collision.stdout + collision.stderr
-    (build / (collision_top + ".log")).write_text(collision_output, encoding="utf-8")
-    if collision.returncode == 0 or "nano_sdp32_masked undefined same-word read/write collision" not in collision_output:
-        raise RuntimeError("masked native RAM did not reject a same-word partial-write/read collision")
-    results.append({"top": collision_top, "passed": True,
-                    "undefined_same_word_partial_write_read_rejected": True})
-    print("Masked native RAM same-word collision correctly rejected", flush=True)
 
     if any(digest(path) != hashes[str(path.relative_to(ROOT))] for path in inputs):
         raise RuntimeError("renderer test inputs changed during the run; rerun against one source revision")

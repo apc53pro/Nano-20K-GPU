@@ -98,16 +98,3 @@ module nano_tile_attachment_pair_tb;
   $finish;
  end
 endmodule
-
-// A partial write still collides with a read of its native word. The runner
-// requires the primitive's collision diagnostic, rather than this sentinel.
-module nano_sdp32_masked_collision_tb;
- reg clk=0,we=0,re=0;wire [31:0]rdata;
- nano_sdp32_masked dut(.wclk(clk),.wce(1'b1),.we(we),.wstrb(4'b0001),
-  .waddr(9'd511),.wdata(32'h11223344),.rclk(clk),.rce(1'b1),.re(re),
-  .raddr(9'd511),.reset_output(1'b0),.rdata(rdata));
- initial begin
-  #5;clk=1;#5;clk=0;we=1;re=1;#5;clk=1;#5;
-  $fatal(1,"masked RAM collision was not rejected");
- end
-endmodule

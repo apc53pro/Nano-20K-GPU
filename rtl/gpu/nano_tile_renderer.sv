@@ -361,11 +361,11 @@ module nano_tile_renderer (
     wire write_even=pair_write||!write_addr[0];
     wire write_odd=pair_write||write_addr[0];
     // The paired rectangle shares the primary address and constant values.
-    // Each lane's depth outcome independently enables its attachment bytes.
-    wire color_even_lane=color_primary_we&&write_even;
-    wire color_odd_lane=(color_primary_we&&write_odd)||color_odd_extra;
-    wire [3:0] color_lanes={{2{color_odd_lane}},{2{color_even_lane}}};
-    wire [31:0] color_write_word=pair_write?pix_color:{write_color,write_color};
+    // Each pixel's depth outcome independently enables its color bank.
+    wire color_even_we=color_primary_we&&write_even;
+    wire color_odd_we=(color_primary_we&&write_odd)||color_odd_extra;
+    wire [15:0] color_even_data=pair_write?pix_color[15:0]:write_color;
+    wire [15:0] color_odd_data=pair_write?pix_color[31:16]:write_color;
     wire depth_re=external_re||sample_re;
     always @(posedge clk)
         if(reset)depth_read_odd<=0;
@@ -375,35 +375,44 @@ module nano_tile_renderer (
     wire st_write=(|st_we)&&!reset;
     wire st_write_even=st_write_pair||!st_addr[0];
     wire st_write_odd=st_write_pair||st_addr[0];
-    wire [3:0] st_color_lanes={{2{st_we[0]&&st_write_odd}},{2{st_we[0]&&st_write_even}}};
-    wire [31:0] st_color_word=st_write_pair?st_color:{st_color[15:0],st_color[15:0]};
+    wire [15:0] st_color_odd=st_write_pair?st_color[31:16]:st_color[15:0];
     reg st_read_odd;
     always @(posedge clk)
         if(reset)st_read_odd<=0;
         else if(st_re)st_read_odd<=st_raddr[0];
-    // Each depth bank owns one pixel parity. Thus reading the next pixel
-    // while committing the preceding one never introduces a same-word
+    // Each attachment bank owns one pixel parity. Thus reading the next
+    // pixel while committing the preceding one never introduces a same-word
     // collision: equal bank/address still means the same original pixel.
     // Pair clearing and paired rectangles can use both ports together.
+    // Every bank writes whole words. The SDPB x32 byte enables (ADA[3:0])
+    // are not used: on the board a write enabling only the low half also
+    // wrote the high half (2026-12-04), although the vendor model says not.
     generate for(genvar set=0;set<2;set=set+1) begin:attachment
         wire drawing=draw_set==set;
-        nano_sdp32_masked color_ram(.wclk(clk),.wce(1'b1),
-            .we(drawing?color_we:(st_write&&st_we[0])),
-            .wstrb(drawing?color_lanes:st_color_lanes),
-            .waddr(drawing?write_addr[9:1]:st_addr[9:1]),
-            .wdata(drawing?color_write_word:st_color_word),
+        wire [15:0] color_even_out, color_odd_out;
+        nano_sdp16 color_even_ram(.wclk(clk),.wce(1'b1),
+            .we(drawing?color_even_we:(st_write&&st_we[0]&&st_write_even)),
+            .waddr({1'b0,drawing?write_addr[9:1]:st_addr[9:1]}),
+            .wdata(drawing?color_even_data:st_color[15:0]),
             .rclk(clk),.rce(1'b1),.re(drawing?external_re:st_re),
-            .raddr(drawing?read_addr[9:1]:st_raddr[9:1]),.reset_output(reset),.rdata(set_color[set]));
-        nano_sdp32_masked depth_even_ram(.wclk(clk),.wce(1'b1),
+            .raddr({1'b0,drawing?read_addr[9:1]:st_raddr[9:1]}),.reset_output(reset),.rdata(color_even_out));
+        nano_sdp16 color_odd_ram(.wclk(clk),.wce(1'b1),
+            .we(drawing?color_odd_we:(st_write&&st_we[0]&&st_write_odd)),
+            .waddr({1'b0,drawing?write_addr[9:1]:st_addr[9:1]}),
+            .wdata(drawing?color_odd_data:st_color_odd),
+            .rclk(clk),.rce(1'b1),.re(drawing?external_re:st_re),
+            .raddr({1'b0,drawing?read_addr[9:1]:st_raddr[9:1]}),.reset_output(reset),.rdata(color_odd_out));
+        assign set_color[set]={color_odd_out,color_even_out};
+        nano_sdp32 depth_even_ram(.wclk(clk),.wce(1'b1),
             .we(drawing?(depth_primary_we&&write_even):(st_write&&st_we[1]&&st_write_even)),
-            .wstrb(4'b1111),.waddr(drawing?write_addr[9:1]:st_addr[9:1]),
+            .waddr(drawing?write_addr[9:1]:st_addr[9:1]),
             .wdata(drawing?{8'b0,write_depth}:{8'b0,st_depth}),
             .rclk(clk),.rce(1'b1),.re(drawing?(depth_re&&!read_addr[0]):(st_re&&!st_raddr[0])),
             .raddr(drawing?read_addr[9:1]:st_raddr[9:1]),
             .reset_output(reset),.rdata(set_depth_even[set]));
-        nano_sdp32_masked depth_odd_ram(.wclk(clk),.wce(1'b1),
+        nano_sdp32 depth_odd_ram(.wclk(clk),.wce(1'b1),
             .we(drawing?((depth_primary_we&&write_odd)||depth_odd_extra):(st_write&&st_we[1]&&st_write_odd)),
-            .wstrb(4'b1111),.waddr(drawing?write_addr[9:1]:st_addr[9:1]),
+            .waddr(drawing?write_addr[9:1]:st_addr[9:1]),
             .wdata(drawing?{8'b0,write_depth}:{8'b0,st_depth}),
             .rclk(clk),.rce(1'b1),
             .re(drawing?((depth_re&&read_addr[0])||(sample_re&&rectangle_pair)):(st_re&&st_raddr[0])),

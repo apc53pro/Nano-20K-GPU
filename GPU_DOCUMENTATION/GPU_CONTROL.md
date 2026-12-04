@@ -85,9 +85,18 @@ unchanged.
 
 Since 2026-12-02 the GPU keeps two tile attachment sets: it stores one
 tile while rendering the next. The texture cache holds 128 lines instead
-of 64. Packets, replies and rendered pixels are unchanged, and 40 of the
-46 RAM banks are used. Rendering passes finish 7% to 28% sooner in the
-board simulator; passes that load color or depth take 1% to 3% longer.
+of 64. Packets, replies and rendered pixels are unchanged. Rendering
+passes finish 7% to 28% sooner in the board simulator; passes that load
+color or depth take 1% to 3% longer.
+
+On the board, the 2026-12-02 image (`189e0149…f5242c`) drew some edges
+one pixel too wide. When an even pixel was drawn and its odd neighbour
+was not, the neighbour took the same color, so edges ending on an even
+column moved right to the odd one. The tile color RAM used the native
+byte enables, which on the board wrote the whole word for a low-half write.
+Since 2026-12-04 each set holds even and odd color pixels in separate
+banks and every bank writes whole words. Packets, replies and the
+specified pixels are unchanged; 42 of the 46 RAM banks are used.
 
 ## 1. What the CPU sends
 
@@ -940,11 +949,11 @@ encrypted too. On the 2026-11-13 RTL it reached a 56.45 MHz core against
 60.36 MHz for V1.9.8.11. The user keeps the version whose image reaches the
 faster clock (`AGENTS.md` addendum 2026-11-13), so that release used
 V1.9.8.11. For the current 0.3 RTL with host-clipped COPY, the two-bank
-seed ROM, flip-flop UV delay lines, two tile attachment sets and the
-128-line texture cache (2026-12-02), only V1.9.8.11 at placement/routing
-1/2 routes, reaching 51.060 MHz estimated core Fmax on the existing package
-pins and host-pad constraints; the signed V1.9.11.03 and the other option
-pairs tried left nets unrouted.
+seed ROM, flip-flop UV delay lines, two tile attachment sets, the
+128-line texture cache (2026-12-02) and parity color banks (2026-12-04),
+V1.9.8.11 at placement/routing 1/2 routes, reaching 59.882 MHz estimated
+core Fmax on the existing package pins and host-pad constraints; the
+signed V1.9.11.03 at 0/2 left 235 nets unrouted.
 `make tang20k` therefore selects V1.9.8.11 at 1/2, whose toolchain
 provenance stays unverified; the encrypted netlist prevents the SiP
 connection check with either version.
@@ -956,8 +965,10 @@ metadata and all remaining reset-release violations. The design runs at
 `189e0149…f5242c`, V1.9.8.11 at 1/2) was written to the SPI flash with the
 signed Programmer V1.9.12.04 and verified; the FPGA reloaded it (status
 `0x6020`, user code `0x8E28`). It is not the repository programming file
-below and has not yet been tested with the RP2350. It faults on unclipped
-copies, so load firmware whose `NanoGpu::send_copy` clips first.
+below. It faults on unclipped copies, so load firmware whose
+`NanoGpu::send_copy` clips first. With the RP2350 it draws some edges one
+pixel too wide (see the 2026-12-04 note at the top); the 2026-12-04 build (`2bb16f28…aee57f`)
+fixes that but has not been written to the board yet.
 
 The retained published image is **7,264,137 bytes**, SHA-256
 `39fc7dd67bec606d59837a5c23e6240df5203548889db74bc1dd1098ff131730`. It adds

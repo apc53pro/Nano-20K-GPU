@@ -531,13 +531,18 @@ For each tile the current executor fetches the tile entry, then:
      of the pass use these prepared clear values.
 
 The GPU has **two resident tile attachment sets**, each of 1,024 RGB565 and
-1,024 D24 pixels in three native 512×32 RAMs (since 2026-12-02; one set
+1,024 D24 pixels in four native RAMs (since 2026-12-02; one set
 before). The renderer draws a tile in one set while the store engine writes
-the previous tile back to SDRAM from the other (section 9). Within a set, the color bank stores consecutive
-pixels in the low and high halfwords. A fragment writes its halfword
-through the native byte enables. A paired rectangle writes either or both
-halfwords according to the two depth results. Each depth bank holds whole
-D24 pixels of one parity. A single-pixel read registers the requested parity
+the previous tile back to SDRAM from the other (section 9). Every
+attachment bank holds the pixels of one parity: an even and an odd
+1024×16 color bank (half of each used) and an even and an odd 512×32
+depth bank. A fragment writes only its own parity's banks. A paired
+rectangle or clear writes either or both parities according to the two
+depth results. Reading a word address returns both color pixels of the
+pair, the even one in the low halfword. Every bank writes whole words:
+the `SDPB` x32 byte enables are not used, because on the board a write
+enabling only the low halfword also wrote the high one (2026-12-04,
+section 12), although Gowin's simulation model says it should not. A single-pixel read registers the requested parity
 to select the depth value, and an aligned rectangle pair can read both banks
 for two independent comparisons. Both banks can write the same clear or
 rectangle depth value in parallel. Full framebuffers remain in SDRAM.
@@ -584,7 +589,7 @@ value independently. An accepted lane writes only its enabled attachments.
 The existing pending sample stage retires both lanes before the next
 primitive. Clip boundaries, row transitions, reset and fault suppression
 follow the same rules for single samples and pairs. This uses the existing
-three attachment RAMs.
+four attachment RAMs of the set.
 
 Edge initialization uses one signed 18-by-18 multiplier with its existing
 three registered stages. It accepts the six `A*X` and `B*Y` products for
@@ -1232,15 +1237,16 @@ simulation and synthesis. In synthesis, the wrappers bind actual Gowin `SDPB`, `
 does not clear stored RAM words; forbidden same-address read/write collisions
 are checked in simulation.
 
-The logical core RTL declares **40 native RAM banks** as follows, leaving
-six of the device's 46 banks free. The seed ROM packing (2026-12-01) and the
+The logical core RTL declares **42 native RAM banks** as follows, leaving
+four of the device's 46 banks free. The seed ROM packing (2026-12-01) and the
 flip-flop UV delay lines (2026-12-02) freed ten banks; the second tile
-attachment set took three and the larger texture cache one.
+attachment set took three and the larger texture cache one. Splitting each
+set's color bank by pixel parity (2026-12-04) took two more.
 The scanout FIFO is in use.
 
 | Allocation | BSRAM banks |
 | --- | ---: |
-| Resident tile color/depth, two sets | 6 |
+| Resident tile color/depth, two sets | 8 |
 | Seven plane seed/X-step/Y-step coefficient pairs, 512×32 mode | 14 |
 | Fragment metadata/factors/results | 3 |
 | Reciprocal seed ROM, four 16-bit images packed in two 512×32 banks | 2 |
@@ -1251,9 +1257,9 @@ The scanout FIFO is in use.
 | Diagnostic reply staging | 1 |
 | COPY row and tile-reference staging | 1 |
 | Host upload chunk staging | 1 |
-| **Total** | **40** |
+| **Total** | **42** |
 
-The selected logical modes are **39 `SDPB` and one `SDPX9B`** banks. The seed
+The selected logical modes are **41 `SDPB` and one `SDPX9B`** banks. The seed
 ROM's four 256-entry 16-bit images (`base0..2`, `gradient`) previously used
 four banks in 16-bit mode; `scripts/rtl-generate-rom.py` now packs them as
 `{base1,base0}` and `{gradient,base2}` in two 32-bit banks with the same
@@ -1960,8 +1966,48 @@ covers it. An alternative that returned two UV delay lines to RAM built
 worse (V1.9.8.11 at 50.69 MHz with 100% logic) and was not kept. On
 2026-12-02 the image (SHA-256 `189e0149…f5242c`) was written to the Tang's SPI
 flash with the signed Programmer V1.9.12.04 and verified; the FPGA reloaded
-it with status 0x6020 and user code 0x8E28. It has not yet been tested with
-the RP2350; it needs firmware whose `send_copy` clips COPY_RECT.
+it with status 0x6020 and user code 0x8E28. With the RP2350 it ran
+DRIVE LAB and the file manager on 2026-12-04 and showed the edge fault
+described in the next subsection.
+
+### Parity color banks without byte enables (2026-12-04)
+
+On the board, the flashed 2026-12-02 image drew some triangle edges one
+pixel too wide. Screenshots read back from the displayed buffer had about
+70% of horizontal color boundaries after an odd column, against 47.5% in a
+cycle-accurate replay of the same DRIVE LAB view, which matches the oracle
+exactly. On the car's right silhouette 93–99% of boundaries were after an
+odd column; on its left silhouette and inside shaded triangles the share
+stayed near 50%. Injecting candidate faults into the RTL replay identified
+the pattern: only "an even pixel's write also writes its odd neighbour"
+reproduces it (100% and 46% on the two sides). That is a write through the
+`SDPB` x32 byte enables `ADA[3:0]` with only the low half enabled. Gowin's
+own primitive model and this repository's wrapper both write just those
+bytes; the board wrote the whole word. Writes with the high half or all
+four lanes enabled behaved as modeled. Every other RAM here ties `ADA[3:0]`
+to zero and writes whole words.
+
+Each attachment set now keeps its color in an even and an odd `SDPB`
+1024×16 bank (section 5), and the depth banks use the unmasked 512×32
+wrapper. `nano_sdp32_masked` and its collision test are gone. Reads still
+return both pixels of a pair. The renderer, native, memory and recovery
+suites pass; the full-GPU RTL check passes all five workloads; and two
+DRIVE LAB close-up frames replayed on the new RTL equal the oracle
+byte for byte.
+
+| Gowin version, placement/routing | Core Fmax | Host Fmax | Logic (synthesis) | Logic (placed) | Registers | BSRAM | Board gates |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| [V1.9.8.11, 1/2](../docs/hardware/tang20k-split-color-v1908.json) | 59.882 MHz | 31.885 MHz | 19,070/20,736 | 19,463/20,736 | 9,119 | 42/46 | Pass |
+| V1.9.11.03, 0/2 | – | – | – | – | – | – | 235 unrouted nets |
+
+Synthesis maps 14,709 LUTs, 4,187 ALUs and 29 SSRAMs, 362 logic cells fewer
+than before, and the estimated core Fmax rises from 51.060 MHz to
+59.882 MHz. `make tang20k` keeps V1.9.8.11 at 1/2. The route verified 26
+package pins, passed the core, pixel and host-capture gates and lists only
+the 8 reset-release paths. The
+[functional report](../docs/hardware/tang20k-split-color-functional.json)
+covers it. The image (SHA-256 `2bb16f28…aee57f`) has not been written to
+the board yet.
 
 ## 13. Simulator, reference and performance evidence
 
