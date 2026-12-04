@@ -17,7 +17,8 @@ probe, is the authority for board resource and timing results. Hardware
 qualification remains incomplete. The MPC-2350 firmware drives the GPU with
 one PIO state machine and shares its GPU client between the terminal and the
 focused NARM application. Its rendering regression uses the software oracle.
-The board image runs a **50.4 MHz GPU core/SDRAM clock** with **25.2 MHz
+The board image runs a **58.5 MHz GPU core/SDRAM clock** (from its own PLL
+since 2026-12-04; 50.4 MHz before) with **25.2 MHz
 pixels** and 126 MHz DDR serialization. The GPU's rendered output drives HDMI;
 the user reported the terminal running on an earlier image. The previous
 image added the SKIP load flag to the pipelined SDRAM controller, word-wide
@@ -47,8 +48,8 @@ per core clock while preserving exact plane values (section 6). Triangle
 edge initialization takes nine clocks instead of 24, and kind-4 depth setup
 uses one exact radix-four divider for both gradients (section 6). The
 published programming image and its reports describe the earlier RTL.
-Sections 12 and 13 give the current build and performance evidence at
-the 50.4 MHz operating clock.
+Sections 12 and 13 give the current build evidence at the 58.5 MHz
+operating clock and performance evidence measured at the earlier 50.4 MHz.
 
 Version 0.2 replaces raw heap uploads with one lossless encoded upload engine.
 It shares the existing packet-word register, counters, 64-byte staging RAM and
@@ -87,7 +88,7 @@ board, the open-flow GPU image's host address latch failed while the same RTL
 built by the vendor Gowin EDA worked (section 14). The published image
 uses Gowin EDA V1.9.8.11 Education under the exception in `AGENTS.md`.
 Its 2026-11-13 addendum selects the installed version with the fastest
-qualifying route. The current RTL selects V1.9.8.11 (section 12).
+qualifying route. The current RTL selects the signed V1.9.11.03 (section 12).
 
 | Physical resource | Device limit |
 | --- | ---: |
@@ -150,24 +151,40 @@ time. The earlier
 GPIO driver first ran on the board at 50 µs phases. The user reported that
 25 MHz failed on their wired setup, and that 21 MHz and 18.75 MHz HCLK work.
 
-The board image uses a **50.4 MHz core/SDRAM clock**, **25.2 MHz pixel clock**
-and **126 MHz DDR serializer clock**. One rPLL derives 252 MHz from 27 MHz
-(divide 3, multiply 28), with a divided 126 MHz output. Two CLKDIV5 blocks
-produce the core and pixel clocks, giving exactly two core clocks per pixel. A
-pixel-domain toggle crosses through two core-domain synchronizer stages and an
-event detector, and that event advances core scanout. Pixel payloads
-therefore change after a physical pixel edge and settle before a later
-encoder capture, independent of GPU-reset release phase. The board-wrapper
-regression checks capture spacing and exactly one pixel per physical pixel
-clock across eight reset-release offsets. The core's rendered pixels drive the
-TMDS encoders and HDMI.
+The board image uses a **58.5 MHz core/SDRAM clock**, **25.2 MHz pixel clock**
+and **126 MHz DDR serializer clock** (2026-12-04; earlier images ran the core
+at 50.4 MHz). Two rPLLs take the 27 MHz oscillator. The video PLL derives
+252 MHz (divide 3, multiply 28, VCO 504 MHz) with a divided 126 MHz serial
+output, and a CLKDIV5 divides that to the pixel clock. The core PLL derives
+58.5 MHz directly (divide 6, multiply 13, VCO 936 MHz). No divider of the
+video PLL lies between 50.4 and 63 MHz, and 63 MHz did not meet timing with
+the board's logic about 95% used (section 12), so the core clock is
+**unrelated to the pixel clock** (2.32 core clocks per pixel, at any phase).
+
+Pixel edges are counted in a 2-bit Gray code (00, 01, 11, 10) in the pixel
+domain. Two core-domain synchronizer stages sample it; because only one bit
+changes per edge, a sample is always the old or the new count. Each change
+advances core scanout once, one to two core clocks after the edge. When
+scanout marks the new pixel, the top stores color and sync in one of four
+slots, indexed by that count, at most five core clocks (85.5 ns) after the
+edge. Each pixel edge registers the slot written three edges earlier
+(119 ns after its edge; the complement of the previous count) and drives the
+TMDS encoders from that register. That slot is rewritten only after the next
+edge. Color and sync are therefore delayed by two pixels alike. Timing
+analysis treats the two PLLs as asynchronous clock groups; these synchronizers
+and slots are the only core/pixel crossings besides the reset synchronizers.
+The board-wrapper regression runs both PLL models at their nominal
+frequencies, checks the slot-write margin (closest write 50.8 ns before
+capture with the wrapper's one-cycle scanout model), a +1 sequence of pixel
+values at the encoder and exactly one pixel per physical pixel clock across
+eight reset-release offsets. The core's rendered pixels drive HDMI.
 
 From 2026-11-06 to 2026-11-07, a 6.3 MHz bus-test image with a constant-black
 raster replaced this profile during bus diagnosis. It is historical and is no
 longer built. Clock profiles are compile-time constants: the image contains one
 configuration, with no runtime mode or duplicate compatibility hardware. The
 host supplies its independent clock, with a design ceiling of 25.2 MHz pending
-electrical validation. Board capabilities report **50,400,000 core Hz**,
+electrical validation. Board capabilities report **58,500,000 core Hz**,
 host-divider metadata 0 (independent clock) and pixel divider 2.
 
 Configuration initializes an eight-bit power-on delay. The board reset button
@@ -181,14 +198,26 @@ player or built-in demo scene.
 
 SDRAM commands, address, masks, DQ output and output enable are registered on
 the core rising edge. An ODDR forwards an inverted core clock, giving output
-signals approximately half a core period before the chip sampling edge.
-The input DQ is sampled at the next core rising edge. Output registers are
-not cleared by GPU logic reset, allowing already-issued write tails to drain.
-The board waits **10,080 core cycles (200 us)** before SDRAM initialization
-and uses refresh interval **787 cycles (about 15.6 us)** with the controller's
-early-service guard. CAS3 and BL8 use the controller's default bank timings
-(tRP/tRCD 3, tRFC 9, tRAS 6, tRC 9 cycles). These are implemented logical
-timings; pad/interconnect margins still require physical-board measurement.
+signals approximately half a core period (8.5 ns) before the chip sampling
+edge. Input DQ is registered on the core **falling** edge, which coincides
+with the chip clock edge after the one that launched the data. That gives
+the full period, less tAC and pad delays, for setup, and the chip's output
+hold plus the clock-out and data-in pad delays for hold. The controller reads
+that register on the next rising edge: `nano_sdram_service` parameter
+`READ_DELAY` (`SDRAM_READ_DELAY` on the core) is 1 on the board, so beat zero
+is taken CAS latency + 2 rising edges after the READ command. A rising-edge
+capture, as used at 50.4 MHz, would leave only half a period (8.5 ns at
+58.5 MHz) for tAC and both pads. Output registers are not cleared by GPU logic
+reset, allowing already-issued write tails to drain.
+The board waits **12,000 core cycles (205.1 us)** before SDRAM initialization
+and uses refresh interval **908 cycles (15.52 us)** with the controller's
+early-service guard, which now includes the read delay. Both meet the
+200 us and 15.6 us requirements; they were chosen from equivalent values by
+a synthesis and routing sweep (section 12). CAS3 and BL8 use the
+controller's default bank timings (tRP/tRCD 3, tRFC 9, tRAS 6, tRC 9 cycles,
+at least 51.3, 153.8, 102.6 and 153.8 ns at 58.5 MHz). These are implemented
+logical timings; Gowin does not time the SDRAM pads, and their margins still
+require physical-board measurement.
 
 The layout leaves the Tang LCD FPC disconnected and avoids HDMI, flash, SDRAM,
 SD, audio and BL616 signal conflicts. WR_N/RD_N/ALE_N use three existing LED
@@ -1198,7 +1227,7 @@ query execution, then serializes the other foreground fields while ordered
 execution holds them stable. Immutable capabilities are serialized directly.
 The diagnostic core cycle counter and its reply snapshot are physically
 48 bits. The unchanged u64 wire slot zero-extends the upper 16 bits and wraps
-modulo 2^48 (about 64.6 days at 50.4 MHz); hard reset restarts it. This storage
+modulo 2^48 (about 55.7 days at 58.5 MHz); hard reset restarts it. This storage
 reduction does not affect rendering arithmetic or command sequence/epoch widths.
 The wire result remains a coherent snapshot. Sideband reads use the
 acknowledged core snapshot bank held unchanged until the next request; refresh
@@ -2009,6 +2038,63 @@ the 8 reset-release paths. The
 covers it. The image (SHA-256 `2bb16f28…aee57f`) has not been written to
 the board yet.
 
+### 58.5 MHz core on its own PLL (2026-12-04)
+
+The next divider step of the video PLL above 50.4 MHz is 63 MHz (252/4).
+Four rounds of timing work at 63 MHz, each built with both Gowin versions
+and several placement/routing options, reached at best 59.994 MHz
+(V1.9.8.11, 1/2); most routes left nets unrouted. With the logic about 95%
+used, 10–13 ns of each 15.87 ns path is routing, so each fix moved the
+worst paths elsewhere. A Yosys netlist fed to Gowin's place and route was
+also tried: Gowin accepts it after small netlist fixes, but it needs 21,010
+logic cells (102%) and does not place. The core therefore moved to a
+second PLL at 58.5 MHz (section 1), a 16% higher clock than 50.4 MHz.
+
+The fixes kept from the 63 MHz work are cycle-exact; each keeps the old
+logic as a simulation-only equivalence check that stops the run on any
+difference:
+
+- SDRAM read data is registered on the core falling edge and taken one
+  rising edge later (`SDRAM_READ_DELAY` 1; section 1).
+- The UV reconstruction registers its negated quotient terms.
+- The renderer compares stored depth for both attachment sets and both
+  pixel parities in parallel and selects the result.
+- The SDRAM write-beat mask/data select uses a precomputed per-command flag.
+- Triangle edge setup registers a partial sum (A product plus C) on even
+  steps.
+- The texture cache gets its own copy of the renderer reset.
+- The line/rectangle window test and the plane-stepper bulk step are
+  registered, computed one edge ahead from the next position.
+
+GowinSynthesis maps the tile renderer about 1.4k LUTs larger or smaller
+depending on unrelated numeric constants. The power-up and refresh counts
+were therefore swept over equivalent values (all at least 200 µs and at
+most 15.6 µs) with synthesis-only runs, and the smallest variants were
+placed and routed. Of 15 place-and-route runs at 58.5 MHz, 12 left nets
+unrouted and only one of the other three met 58.5 MHz. The selected
+**12,000 / 908** cycles give 205.1 µs and 15.52 µs.
+
+| Gowin version, placement/routing | Core Fmax | Host Fmax | Logic (synthesis) | Logic (placed) | Registers | BSRAM | Board gates |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| [V1.9.11.03, 1/2](../docs/hardware/tang20k-58mhz-v1911.json) | 58.582 MHz | 26.285 MHz | 19,218/20,736 | 19,547/20,736 | 9,256 | 42/46 | Pass |
+| V1.9.8.11, 1/2 (best: constants 11,720 / 911) | 57.843 MHz | 31.344 MHz | – | 19,699/20,736 | – | 42/46 | Core below 58.5 MHz |
+
+Synthesis maps 14,581 LUTs, 4,445 ALUs and 32 SSRAMs. Resource replication
+(V1.9.11.03 only) made routing worse and is not used. Under the user's rule,
+the faster toolchain is kept: `make tang20k` now selects the signed
+V1.9.11.03 at 1/2. The route verified 26 package pins and passed the core,
+pixel and host-capture gates. The only violations are the 6 reset-release
+paths from the power-on counter into the pixel reset pipe and from the pixel
+reset into the serializers. The core clock is declared with
+`create_generated_clock` (Gowin rejects its derived name in SDC) and is an
+asynchronous group, so the pixel-count synchronizer and the four pixel
+slots are excluded from timing by design. The core estimate has 0.08 MHz
+of margin; it is a tool estimate on this placement, not a measured margin.
+The [functional report](../docs/hardware/tang20k-58mhz-functional.json)
+covers the board-wrapper test with both PLL models and the five full-GPU
+cases at the 58.5 MHz tick ratio. The image (SHA-256 `9ff680b9…ec6d33`) has
+not been written to the board yet; the 50.4 MHz image above is the fallback.
+
 ## 13. Simulator, reference and performance evidence
 
 | Implementation | Role |
@@ -2055,7 +2141,14 @@ retains the pre-retiming cycle counts.
 The earlier [continuous-scanout baseline](../docs/benchmarks/rtl-scanout-fixed.json)
 retains the original blackout regression and pre-area-optimization counts.
 
-### Tile attachments and SDRAM pipelining (current board profile)
+### Tile attachments and SDRAM pipelining (50.4 MHz board profile)
+
+The measurements in this section and the board-profile comparisons after it
+predate the 58.5 MHz profile of 2026-12-04 and were taken at 50.4 MHz. The
+current board-core build (`gpu-rtl.py --board-core`) instead runs a 58.5 MHz
+core with pixel and virtual-host ticks on 252 of every 585 core clocks (gaps
+of two and three) and a one-cycle SDRAM read delay, and its benchmark reports
+milliseconds at 58.5 MHz.
 
 `nano-gpu-rtl --benchmark` times passes and a copy on the board-profile core
 (50.4 MHz core, 25.2 MHz pixel and virtual host, refresh interval 787) and
@@ -2720,8 +2813,8 @@ make tang20k-test
 make tang20k
 ```
 
-`make tang20k` uses Gowin EDA V1.9.8.11 by default, the faster route on
-the current RTL (see section 12).
+`make tang20k` uses the signed Gowin EDA V1.9.11.03 by default, the faster
+route on the current RTL (see section 12).
 Set `GOWIN_SH` to select another `gw_sh.exe`.
 
 `make tang20k-test` checks wrapper clock ratios, SDRAM output phase/registers,

@@ -9,7 +9,7 @@ module nano_gpu_core #(
     parameter integer SDRAM_T_RP=3, SDRAM_T_RCD=3, SDRAM_T_RFC=9,
     parameter integer SDRAM_T_MRD=3, SDRAM_T_WR=3, SDRAM_T_RAS=6,
     parameter integer SDRAM_T_RC=9, SDRAM_READ_TO_WRITE=2,
-    parameter integer SDRAM_WRITE_TO_READ=2, SDRAM_CAS_LATENCY=3
+    parameter integer SDRAM_WRITE_TO_READ=2, SDRAM_CAS_LATENCY=3, SDRAM_READ_DELAY=0
 )(
     input wire clk, input wire reset, input wire host_clk, input wire abort_request,
     input wire pixel_advance,
@@ -48,8 +48,11 @@ module nano_gpu_core #(
     assign sd_addr=stamp[10:0];assign sd_ba=stamp[12:11];assign sd_dqm=0;
     assign sd_dq_out={stamp,stamp};assign sd_dq_oe=stamp[0];
     reg [15:0] pixel_stamp=0;
-    always @(posedge clk) if(reset) pixel_stamp<=0;else if(pixel_advance) pixel_stamp<=pixel_stamp+1'b1;
+    // Like scanout: outputs change on the edge ending the advance cycle and
+    // video_pixel_ce marks the cycle after it.
+    always @(posedge clk) if(reset) begin pixel_stamp<=0;video_pixel_ce<=0;end
+        else begin video_pixel_ce<=pixel_advance;if(pixel_advance) pixel_stamp<=pixel_stamp+1'b1;end
     assign video_rgb565=pixel_stamp;assign video_hsync=1;assign video_vsync=1;assign video_de=0;
     assign video_x=0;assign video_y=0;assign busy=0;assign ready=!reset;assign fault=0;
-    always @* begin video_pixel_ce=stamp[0];fault_code=0;end
+    initial fault_code=0;
 endmodule

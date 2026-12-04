@@ -1,0 +1,153 @@
+{
+  "schema": "N20K-TANG20K-BOARD-2",
+  "device": "GW2AR-LV18QN88C8/I7",
+  "top": "tang20k_top",
+  "toolchain": "Gowin EDA (gw_sh) V1.9.11.03 Education",
+  "gowin_shell": "C:/Gowin/Gowin_V1.9.11.03_Education_x64/IDE/bin/gw_sh.exe",
+  "toolchain_signature": {
+    "status": "Valid",
+    "signer": "CN=\u5e7f\u4e1c\u9ad8\u4e91\u534a\u5bfc\u4f53\u79d1\u6280\u80a1\u4efd\u6709\u9650\u516c\u53f8, O=\u5e7f\u4e1c\u9ad8\u4e91\u534a\u5bfc\u4f53\u79d1\u6280\u80a1\u4efd\u6709\u9650\u516c\u53f8, S=\u5e7f\u4e1c\u7701, C=CN, OID.2.5.4.15=Private Organization, OID.1.3.6.1.4.1.311.60.2.1.3=CN, SERIALNUMBER=91440606090151047H"
+  },
+  "source_sha256": {
+    "rtl/uv_mult.v": "6b30e0fa2cbb16b10deeb0b0e005fcbb3b04a0f15f6b8b5307a155f02c3243c0",
+    "rtl/uv_pipeline.v": "94efd7e5198d5ff24398d6cbd6e8ff031da96b71214dde32758569b37a4479c9",
+    "rtl/gpu/nano_fragment_pipeline.sv": "d35ba4e1bec3d7f5be6e12c152ea0e0f2e6d60eff89d04a0db3f900cf476e164",
+    "rtl/gpu/nano_gpu_core.sv": "7122a41c61a168fdd616df16f5196d7326b286932aaa03846b0ac5395a3acaf4",
+    "rtl/gpu/nano_host_link.sv": "a0fca00ff4b5aefcaf066cd492a63fb6796f5c26dfb069ee45e0d1914daafd5e",
+    "rtl/gpu/nano_scanout.sv": "ba8f6e7857f9d1d634cc7a1549ba0ceb74f69b25060c1ac799a27f600562ccb0",
+    "rtl/gpu/nano_sdp16.sv": "2e7b56e811c74e19f8467ddbb0ccc7b0b785169287baed617f89181ad3b22fd4",
+    "rtl/gpu/nano_sdp32.sv": "eaffbf55730bffdc9f7e2796ab3d65389c97233d7f4a265800ceb203fa0b5769",
+    "rtl/gpu/nano_sdp36.sv": "3c93271a20fe7250037ff5a48842fae201de910027f36b1614ba57f746a72bc5",
+    "rtl/gpu/nano_sdp8.sv": "5662dd1989ea86fec591284f5111b5da60f310493036b3c44c74800cb14e4bc9",
+    "rtl/gpu/nano_sdram_service.sv": "0aa895b2f611e082c826ced6a20c59c81df74e305c54cc4265ee5db0b76e1419",
+    "rtl/gpu/nano_texture_cache.sv": "bd5acfb45eef0f7e172b6ae2f02953f8b27c47f254acd2ee19a2bb47f8f37e83",
+    "rtl/gpu/nano_tile_renderer.sv": "380837f04916e65a8cb59d1dd785afb7e6521358e20a3a832c41255a3f29e9a6",
+    "rtl/gpu/nano_tmds.sv": "bb3386174270cb28e696a20e722495ba48e6eff231591aaa69793f664ede038e",
+    "rtl/gpu/nano_triangle_setup.sv": "4ad2b2e48a64b2a9cf517d52f390f1d552d09ec4735e97bbdd5a1df0f66b6d84",
+    "rtl/board/tang20k_top.sv": "7d0593b020324f4ff8b9b54955351fa7aaa3bd5383af7306a3741d77290b5f60",
+    "rtl/board/tang20k.cst": "e7823b811c12a5b7084bc6e6ffae1a2bcd8bf345766c144d0c97947164818722",
+    "scripts/build-tang20k.py": "ec12f915d66dcd2b5c092eece641db37a8796ff012a213e7d4a130b52c9fa81c",
+    "scripts/rtl-generate-rom.py": "e8bbfb54cc2a5770eba6fb9ceca6b85b9b6bfff52ea00c526647291afdefdac7",
+    "rtl/generated/reciprocal_seed_0.hex": "52f40c1d437b38e31f1799edbd6e4da061fed245d88e4a55d4c83af38ff06966",
+    "rtl/generated/reciprocal_seed_1.hex": "3f1c63ecc2bb800474155b0c7732349f3efec9144ead6797db1d237b3b2dbaa3",
+    "rtl/generated/reciprocal_seed_2.hex": "0a0bc726e1396b677b80af871ee5bbd7a5e9343e6d751e04fb6633b09a4e51e0",
+    "rtl/generated/reciprocal_seed_3.hex": "8b50a7c9d7594324338be91ad48728bb48eff3fcd273733e8832eb06313da50d"
+  },
+  "place_option": 1,
+  "route_option": 2,
+  "profile": "gpu-video-58mhz",
+  "core_mhz": 58.5,
+  "pixel_mhz": 25.2,
+  "serial_mhz": 126.0,
+  "host_max_mhz": 25.2,
+  "command_player": false,
+  "hardware_tested": false,
+  "external_io_timing_measured": false,
+  "upload_ready": true,
+  "agents_exception": "AGENTS.md addenda 2026-11-07 and 2026-11-13: the SiP SDRAM connection cannot be checked from an encrypted Gowin netlist (see netlist_encrypted); the user keeps the toolchain whose image reaches the faster clock.",
+  "sip_pins_verified": false,
+  "timing_scope": "Gowin static timing on its own placement; external SDRAM/parallel-bus margins require hardware measurement",
+  "functional_report_sha256": "07a6bcb53d80e005d1e77365a0d48d1dcdb88978ba6884591b7ccf9b76e0a4af",
+  "gowin_returncode": 0,
+  "synthesized": true,
+  "placed": true,
+  "routed": true,
+  "netlist_encrypted": true,
+  "package_pins_checked": 26,
+  "package_pins_verified": true,
+  "pin_mismatches": [],
+  "fmax": {
+    "clk27": {
+      "constraint_mhz": 27.0,
+      "achieved_mhz": 412.323
+    },
+    "gpu_hclk": {
+      "constraint_mhz": 25.2,
+      "achieved_mhz": 26.285
+    },
+    "core_clk": {
+      "constraint_mhz": 58.5,
+      "achieved_mhz": 58.582
+    },
+    "pixel_div/CLKOUT.default_gen_clk": {
+      "constraint_mhz": 25.2,
+      "achieved_mhz": 80.4
+    }
+  },
+  "violations_listed": [
+    {
+      "slack_ns": -3.395,
+      "from": "poweron_6_s0/Q",
+      "to": "pixel_reset_pipe_0_s0/PRESET"
+    },
+    {
+      "slack_ns": -3.395,
+      "from": "poweron_6_s0/Q",
+      "to": "pixel_reset_pipe_1_s0/PRESET"
+    },
+    {
+      "slack_ns": -1.363,
+      "from": "pixel_reset_pipe_1_s0/Q",
+      "to": "video/lanes[0].serializer/serializer/RESET"
+    },
+    {
+      "slack_ns": -1.363,
+      "from": "pixel_reset_pipe_1_s0/Q",
+      "to": "video/lanes[1].serializer/serializer/RESET"
+    },
+    {
+      "slack_ns": -1.363,
+      "from": "pixel_reset_pipe_1_s0/Q",
+      "to": "video/lanes[2].serializer/serializer/RESET"
+    },
+    {
+      "slack_ns": -1.363,
+      "from": "pixel_reset_pipe_1_s0/Q",
+      "to": "video/lanes[3].serializer/serializer/RESET"
+    }
+  ],
+  "violations_unexpected": [],
+  "violated_endpoint_counts": {
+    "setup": 2,
+    "hold": 4
+  },
+  "timing_passed": true,
+  "resources": {
+    "Logic": "19547/20736                         |  95%",
+    "Register": "9256/15915                          |  59%",
+    "I/O Port": "26/66                               |  40%",
+    "BSRAM": "42/46                               | 92%",
+    "DSP": "15/24                               | 63%",
+    "CLKDIV": "1/8           | 13%"
+  },
+  "inputs_changed": [],
+  "bitstream_generated": true,
+  "bitstream_sha256": "9ff680b9f32f19e636c5cc4f14f510a160e08b65aa7ed715a6941b5c45ec6d33",
+  "bitstream_bytes": 7264154,
+  "uncommitted_build_inputs": {
+    "scripts/build-tang20k.py": {
+      "built_sha256": "ec12f915d66dcd2b5c092eece641db37a8796ff012a213e7d4a130b52c9fa81c",
+      "committed_sha256": "7dc80fecdddae11fe79859ae8023a923919458d0d848bc4928fa22bd9f4f8a01",
+      "difference": "Preserved pre-existing, separately owned uncommitted builder adds 4 ns maximum input/output delays on the falling host-clock edge, the same input set as the earlier qualifications. It is deliberately not included in this commit."
+    }
+  },
+  "publication_scope": "Current 0.3 board build with the core on its own 58.5 MHz PLL (27/6*13), unrelated to the 25.2 MHz pixel clock, a Gray-coded four-slot pixel handoff, falling-edge SDRAM read capture and the round-four timing fixes (2026-12-04). Not yet written to the board or tested with the RP2350. The repository programming file belongs to an earlier published release.",
+  "bsram_blocks": {
+    "used": 42,
+    "available": 46
+  },
+  "gowin_executable_sha256": "4c172d4c0d2a4c7ef5c764d091a315cbcde2127573554bfd7d09ac6f2e5ea535",
+  "local_host_pad_evidence": {
+    "active_pad_constraints": [
+      "TC_INPUT_DELAY       Actived   set_input_delay -clock gpu_hclk -clock_fall -max 4.0 [get_ports {gpu_d[*] gpu_ale_n gpu_wr_n gpu_rd_n}]",
+      "TC_OUTPUT_DELAY      Actived   set_output_delay -clock gpu_hclk -clock_fall -max 4.0 [get_ports {gpu_d[*] gpu_rvalid gpu_wready}]"
+    ],
+    "timing_report_sha256": "cdfbb664700ad14d162042d09220b5e133eea0a4454087b1b4d74a24751f44cf",
+    "scope": "Gowin static timing with the existing 4 ns pad allowances. External electrical margins remain unmeasured."
+  },
+  "core_clock_constraints": [
+    "TC_GENERATED_CLOCK   Actived   create_generated_clock -name core_clk -source [get_ports {clk27}] -master_clock clk27 -multiply_by 13 -divide_by 6 [get_pins {core_pll/CLKOUT}]",
+    "TC_CLOCK_GROUP       Actived   set_clock_groups -asynchronous -group [get_clocks {gpu_hclk}]",
+    "TC_CLOCK_GROUP       Actived   set_clock_groups -asynchronous -group [get_clocks {core_clk}]"
+  ]
+}

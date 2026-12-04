@@ -5,6 +5,8 @@ module nano_gpu_core #(
     parameter integer POWERUP_CYCLES = 10080,
     parameter integer REFRESH_INTERVAL = 1575,
     parameter integer SDRAM_CAS_LATENCY = 3,
+    // Cycles a board register adds between the DQ pins and the controller.
+    parameter integer SDRAM_READ_DELAY = 0,
     parameter integer SDRAM_T_RP = 3,
     parameter integer SDRAM_T_RCD = 3,
     parameter integer SDRAM_T_RFC = 9,
@@ -85,6 +87,10 @@ module nano_gpu_core #(
     reg abort_sync1, abort_sync2, abort_previous, abort_pending, fault_pending;
     reg foreground_quiet;
     reg renderer_reset, host_abort;
+    // A second copy of renderer_reset for the texture cache, which sits far
+    // from the controller; syn_preserve keeps synthesis from merging the two,
+    // so placement can put each near its loads (board core timing).
+    reg texture_reset /* synthesis syn_preserve=1 */;
     reg [5:0] pending_memory;
 
     wire [5:0] mem_cmd_ready, mem_w_ready, mem_r_valid, mem_r_last, mem_done, mem_error;
@@ -767,7 +773,7 @@ module nano_gpu_core #(
             cycle_counter<=0; pixel_phase<=0; video_pixel_ce<=0;
             abort_sync1<=0; abort_sync2<=0; abort_previous<=0; abort_pending<=0; fault_pending<=0; fault_code<=0;
             foreground_quiet<=0;
-            renderer_reset<=0; host_abort<=0; host_cmd_pop<=0; tex_flush<=0; pending_memory<=0;
+            renderer_reset<=0; texture_reset<=0; host_abort<=0; host_cmd_pop<=0; tex_flush<=0; pending_memory<=0;
             mem3_outstanding<=0; mem5_outstanding<=0;
             capture_index<=0; capture_length<=0;
             packet_word<=0; capture_invalid<=0; copy_command_invalid<=0; copy_range_bad<=0; copy_empty<=0;
@@ -805,7 +811,7 @@ module nano_gpu_core #(
         end else begin
             cycle_counter<=cycle_counter+1;
             pixel_phase<=pixel_phase+1; video_pixel_ce<=pixel_tick;
-            renderer_reset<=0; host_abort<=0; host_cmd_pop<=0; tex_flush<=0;
+            renderer_reset<=0; texture_reset<=0; host_abort<=0; host_cmd_pop<=0; tex_flush<=0;
             st_clear_valid<=st_re && !st_constant && (st_clear_color || st_clear_depth);
             st_clear_addr<=st_raddr; st_clear_we<={st_clear_depth,st_clear_color};
             st_clear_pair<=!st_transfer_depth;
@@ -872,7 +878,7 @@ module nano_gpu_core #(
             default: begin end
             endcase
             if(abort_pending && !tile_busy && foreground_quiet && pending_memory[5:1]==0) begin
-                state<=S_RECOVER; renderer_reset<=1; host_abort<=1; st_state<=ST_IDLE;
+                state<=S_RECOVER; renderer_reset<=1; texture_reset<=1; host_abort<=1; st_state<=ST_IDLE;
                 abort_pending<=0; fault_pending<=0; fault_code<=0;
                 completed_sequence<=0; fence_token<=0; present_token<=0;
                 pass_active<=0; copy_active<=0; sealed<=0;
@@ -880,7 +886,7 @@ module nano_gpu_core #(
                 if(epoch==32'hffffffff) begin fault_pending<=1; fault_code<=8'hff; state<=S_FAULT; host_abort<=0; end
                 else epoch<=epoch+1;
             end else if(fault_pending && foreground_quiet && pending_memory[5:1]==0) begin
-                state<=S_FAULT; renderer_reset<=1; st_state<=ST_IDLE;
+                state<=S_FAULT; renderer_reset<=1; texture_reset<=1; st_state<=ST_IDLE;
             end else begin
                 // The pending PRESENT swaps at vertical blank whatever the
                 // executor is doing: only WRITE_HEAP can run meanwhile, and it
@@ -1397,7 +1403,7 @@ module nano_gpu_core #(
         .cmd_pop(host_cmd_pop),.payload_req(payload_req),.payload_offset(payload_offset),.payload_valid(payload_valid),.payload_data(payload_data),
         .response_valid(response_valid),.response_ready(response_ready),.response_data(response_data),.fault(host_fault),.recovering(host_recovering));
     nano_sdram_service #(.POWERUP_CYCLES(POWERUP_CYCLES),.REFRESH_INTERVAL(REFRESH_INTERVAL),
-        .CAS_LATENCY(SDRAM_CAS_LATENCY),.T_RP(SDRAM_T_RP),.T_RCD(SDRAM_T_RCD),
+        .CAS_LATENCY(SDRAM_CAS_LATENCY),.READ_DELAY(SDRAM_READ_DELAY),.T_RP(SDRAM_T_RP),.T_RCD(SDRAM_T_RCD),
         .T_RFC(SDRAM_T_RFC),.T_MRD(SDRAM_T_MRD),.T_WR(SDRAM_T_WR),
         .T_RAS(SDRAM_T_RAS),.T_RC(SDRAM_T_RC),
         .READ_TO_WRITE(SDRAM_READ_TO_WRITE),.WRITE_TO_READ(SDRAM_WRITE_TO_READ)) memory_service (
@@ -1417,7 +1423,7 @@ module nano_gpu_core #(
         .mem_r_valid(mem_r_valid[0]),.mem_r_ready(scan_r_ready),.mem_r_data(mem_r_data[0 +:32]),.mem_r_last(mem_r_last[0]),
         .mem_done(mem_done[0]),.mem_error(mem_error[0]));
     nano_texture_cache texture_cache (
-        .clk(clk),.reset(reset||renderer_reset),.flush(tex_flush),
+        .clk(clk),.reset(reset||texture_reset),.flush(tex_flush),
         .cfg_valid(tex_cfg_valid),.cfg_ready(tex_cfg_ready),.cfg_base(tex_cfg_base),.cfg_width(tex_cfg_width),.cfg_height(tex_cfg_height),
         .cfg_pitch(tex_cfg_pitch),.cfg_repeat_u(tex_cfg_repeat_u),.cfg_repeat_v(tex_cfg_repeat_v),
         .req_valid(tex_req_valid),.req_ready(tex_req_ready),.req_x(tex_req_x),.req_y(tex_req_y),.req_tag(tex_req_tag),
@@ -1433,6 +1439,10 @@ module nano_gpu_core #(
         .tile_x(tile_origin_x),.tile_y(tile_origin_y),
         .word_we(setup_word_we),.word_index(setup_word_index),.word_data(setup_word_data),
         .done(setup_done),.draw(setup_draw),.bad(setup_bad));
+`ifndef SYNTHESIS
+    always @(posedge clk) if(texture_reset!==renderer_reset&&!reset)
+        $fatal(1,"texture reset copy differs");
+`endif
     nano_tile_renderer tile_renderer (
         .clk(clk),.reset(reset||renderer_reset),.cmd_word_we(tile_cmd_word_we),.cmd_word_index(tile_cmd_word_index),.cmd_word_data(tile_cmd_word_data),
         .cmd_valid(tile_cmd_valid),.cmd_ready(tile_cmd_ready),.cmd_tile_x(tile_origin_x),.cmd_tile_y(tile_origin_y),

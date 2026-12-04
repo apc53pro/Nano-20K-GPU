@@ -6,7 +6,9 @@ module rPLL #(parameter FCLKIN="27",IDIV_SEL=2,FBDIV_SEL=27,ODIV_SEL=2,
  input CLKIN,CLKFB,RESET,RESET_P,input [5:0] FBDSEL,IDSEL,ODSEL,
  input [3:0] PSDA,DUTYDA,FDLY,
  output reg CLKOUT=0,output reg CLKOUTD=0,output CLKOUTP,CLKOUTD3,output reg LOCK=0);
- always #1.984 CLKOUT=~CLKOUT;
+ // CLKOUT=FCLKIN*(FBDIV_SEL+1)/(IDIV_SEL+1); the clk27 input period is assumed.
+ localparam real HALF_NS=500.0*(IDIV_SEL+1)/(27.0*(FBDIV_SEL+1));
+ always #(HALF_NS) CLKOUT=~CLKOUT;
  integer settling=0;
  always @(posedge CLKIN) if(RESET) begin settling<=0;LOCK<=0;end
  else if(settling==4) LOCK<=1;else settling<=settling+1;
@@ -15,11 +17,13 @@ module rPLL #(parameter FCLKIN="27",IDIV_SEL=2,FBDIV_SEL=27,ODIV_SEL=2,
 endmodule
 module CLKDIV #(parameter DIV_MODE="5",GSREN="false")(
  input HCLKIN,RESETN,CALIB,output reg CLKOUT=0);
+ // Integer modes only: one output period per DIV input periods.
+ localparam integer DIV=DIV_MODE=="4" ? 4 : DIV_MODE=="2" ? 2 : 5;
  integer phase=0;
  always @(posedge HCLKIN or negedge HCLKIN or negedge RESETN)
  if(!RESETN) begin phase<=0;CLKOUT<=0;end
- else if(phase==9) begin phase<=0;CLKOUT<=0;end
- else begin phase<=phase+1;if(phase==4) CLKOUT<=1;end
+ else if(phase==2*DIV-1) begin phase<=0;CLKOUT<=0;end
+ else begin phase<=phase+1;if(phase==DIV-1) CLKOUT<=1;end
 endmodule
 module ODDR(input CLK,D0,D1,TX,output reg Q0=0,output Q1);
  always @(posedge CLK or negedge CLK) Q0<=CLK ? D0 : D1;
@@ -46,23 +50,44 @@ module tang20k_board_tb;
   checks=checks+1;
  end
  always @(posedge dut.serial_clk) serials=serials+1;
+ // 58.5 MHz core: the chip clock rises half a core period (8.55 ns) later.
  always @(posedge O_sdram_clk) if(!dut.reset) begin
-  if($realtime-last_core<9 || $realtime-last_core>11) $fatal(1,"SDRAM forwarded phase mismatch");
+  if($realtime-last_core<7.5 || $realtime-last_core>9.5) $fatal(1,"SDRAM forwarded phase mismatch");
   checks=checks+1;
  end
- real last_rgb_change=0;
+ // Read data is captured on the falling core edge, half a period after
+ // the chip clock edge, and reaches the controller unchanged.
+ reg [31:0] dq_at_fall;
+ always @(negedge dut.core_clk) begin
+  dq_at_fall=IO_sdram_dq;#0.1;
+  if(dut.dq_captured!==dq_at_fall || dut.core.sd_dq_in!==dq_at_fall) $fatal(1,"SDRAM read capture not on the falling core edge");
+  checks=checks+1;
+ end
+ // Pixel handoff across unrelated clocks: each pixel edge takes the slot
+ // the core wrote three edges earlier, well before the capture, and the
+ // sequence of core pixels arrives in order with none lost or repeated.
+ real last_slot_write[0:3];
+ initial begin last_slot_write[0]=0;last_slot_write[1]=0;last_slot_write[2]=0;last_slot_write[3]=0;end
+ always @(dut.video_slot0) last_slot_write[0]=$realtime;
+ always @(dut.video_slot1) last_slot_write[1]=$realtime;
+ always @(dut.video_slot2) last_slot_write[2]=$realtime;
+ always @(dut.video_slot3) last_slot_write[3]=$realtime;
+ real slot_margin=1e9;
  integer pixel_samples=0;
  reg [15:0] previous_rgb=0;
- always @(dut.rgb) if(!dut.reset) last_rgb_change=$realtime;
  always @(posedge dut.pixel_clk) begin
   if(dut.reset || dut.pixel_reset_pipe[1]) pixel_samples=0;
   else begin
    if(pixel_samples>5) begin
-    if($realtime-last_rgb_change<17) $fatal(1,"pixel payload lacks safe capture interval");
-    if(dut.rgb!==previous_rgb+16'd1) $fatal(1,"physical pixel handoff lost or duplicated a pixel");
+    if($realtime-last_slot_write[~dut.pixel_gray]<15) $fatal(1,"pixel slot written too close to its capture");
+    if($realtime-last_slot_write[~dut.pixel_gray]<slot_margin) slot_margin=$realtime-last_slot_write[~dut.pixel_gray];
+   end
+   #0.1;
+   if(pixel_samples>9) begin
+    if(dut.video_word[18:3]!==previous_rgb+16'd1) $fatal(1,"physical pixel handoff lost or duplicated a pixel");
     checks=checks+2;
    end
-   previous_rgb=dut.rgb;pixel_samples=pixel_samples+1;
+   previous_rgb=dut.video_word[18:3];pixel_samples=pixel_samples+1;
   end
  end
  task address_write(input [6:0] a);
@@ -81,7 +106,8 @@ module tang20k_board_tb;
   gpu_reset_n=1;repeat(5) @(posedge gpu_hclk);#1;
   @(posedge dut.pixel_clk);#0.2;before_core=cores;before_serial=serials;
   repeat(20) @(posedge dut.pixel_clk);#0.2;
-  if(cores-before_core!=40 || serials-before_serial!=100) $fatal(1,"clock ratios incorrect");
+  // 20 pixel periods = 46.4 core periods at 58.5 MHz.
+  if(cores-before_core<46 || cores-before_core>47 || serials-before_serial!=100) $fatal(1,"clock ratios incorrect");
   address_write(37);
   if(gpu_wready) $fatal(1,"nonzero bank incorrectly accepts packet writes");
   @(negedge gpu_hclk);gpu_rd_n=0;
@@ -104,7 +130,7 @@ module tang20k_board_tb;
    gpu_reset_n=0;#(23+release_phase*3);gpu_reset_n=1;
    repeat(15) @(posedge dut.pixel_clk);
   end
-  $display("PASS board wrapper: %0d clock/SDRAM pad/bus checks",checks);$finish;
+  $display("PASS board wrapper: %0d clock/SDRAM pad/bus checks, closest pixel-slot write %.1f ns before capture",checks,slot_margin);$finish;
  end
  initial begin #100000;$fatal(1,"board wrapper timeout");end
 endmodule

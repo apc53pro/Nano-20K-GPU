@@ -26,6 +26,11 @@
 #endif
 
 namespace {
+#ifdef NANO_GPU_BOARD_PROFILE
+constexpr std::uint64_t kBenchClockHz = 58500000; // Tang board core
+#else
+constexpr std::uint64_t kBenchClockHz = 50400000; // nominal label only
+#endif
 using namespace nano_gpu;
 struct WindowClosed {};
 
@@ -103,6 +108,8 @@ public:
     std::vector<std::uint16_t> working = std::vector<std::uint16_t>(screen_width * screen_height), display = working;
     std::vector<std::uint16_t> expected_scanout;
     std::uint64_t cycles = 0, completed_frames = 0, last_submission_cycles = 0;
+    std::uint32_t board_dq = 0xcdcdcdcdu; // board profile: falling-edge DQ register
+    std::uint32_t board_ticks = 0;        // board profile: pixel/host tick accumulator
     std::uint64_t checked_scanout_frames = 0, black_scanout_frames = 0;
     unsigned active_pixels = 0;
     std::string phase = "boot";
@@ -147,10 +154,12 @@ public:
     void tick(bool check_fault = true) {
         dut.clk = 0; dut.eval(); context.timeInc(1); if (trace) trace->dump(context.time());
 #ifdef NANO_GPU_BOARD_PROFILE
-        // Board profile: 50.4 MHz core, one external pixel tick per two core
-        // cycles (25.2 MHz) and the virtual host at the same rate.
-        const bool next_host = (cycles & 1u) != 0;
-        dut.pixel_advance = (cycles & 1u) != 0;
+        // Board profile: 58.5 MHz core with 25.2 MHz external pixel ticks and
+        // virtual host, 252 of every 585 core cycles (gaps of 2 and 3).
+        board_ticks += 252u;
+        const bool next_host = board_ticks >= 585u;
+        if (next_host) board_ticks -= 585u;
+        dut.pixel_advance = next_host;
 #else
         const bool next_host = (cycles & 3u) >= 2u;
 #endif
@@ -164,7 +173,13 @@ public:
         pins.address=dut.sd_addr; pins.dq_oe=dut.sd_dq_oe; pins.dq_out=dut.sd_dq_out; pins.dqm=dut.sd_dqm;
         const bool pixel_tick = dut.video_pixel_ce;
         dut.clk = 1; dut.eval();
+#ifdef NANO_GPU_BOARD_PROFILE
+        // The board top registers DQ on the core falling edge; the core takes
+        // it one cycle later (SDRAM_READ_DELAY=1).
+        dut.sd_dq_in = board_dq; board_dq = memory.rising_edge(pins); dut.eval();
+#else
         dut.sd_dq_in = memory.rising_edge(pins); dut.eval();
+#endif
         context.timeInc(1); if (trace) trace->dump(context.time());
         ++cycles;
         if (profiling) sample_states();
@@ -1253,9 +1268,10 @@ void benchmark(Simulation& simulation, const std::string& stats, bool profile) {
         simulation.raster_cycles.fill(0);
     };
     const auto record = [&](const char* name, std::uint64_t cycles) {
-        const double ms = static_cast<double>(cycles) * 1000.0 / 50400000.0;
+        const double ms = static_cast<double>(cycles) * 1000.0 / kBenchClockHz;
         std::cout << std::left << std::setw(52) << name << std::right << std::setw(12) << cycles
-                  << " cycles " << std::fixed << std::setprecision(2) << std::setw(9) << ms << " ms at 50.4 MHz\n";
+                  << " cycles " << std::fixed << std::setprecision(2) << std::setw(9) << ms << " ms at "
+                  << kBenchClockHz / 1e6 << " MHz\n";
         if (profile) {
             print_profile("core", simulation.core_states, core_names);
             print_profile("sdram", simulation.memory_states, memory_names);
@@ -1395,7 +1411,7 @@ void benchmark(Simulation& simulation, const std::string& stats, bool profile) {
             std::to_string(vertex.references) + " refs";
         record(name.c_str(), simulation.last_submission_cycles);
     }
-    const std::string report = "{\n  \"profile\": \"N20K-RTL-BENCH-1\",\n  \"clock_hz\": 50400000,\n"
+    const std::string report = "{\n  \"profile\": \"N20K-RTL-BENCH-1\",\n  \"clock_hz\": " + std::to_string(kBenchClockHz) + ",\n"
         "  \"scanout_underflows\": " + std::to_string(simulation.scanout_underflows()) +
         ",\n  \"cases\": [\n" + rows + "\n  ]\n}\n";
     if (!stats.empty()) { std::ofstream out(stats); if (!out) throw std::runtime_error("cannot write statistics"); out << report; }

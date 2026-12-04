@@ -470,9 +470,10 @@ module nano_uv_texture_pipeline (
     wire signed [16:0] selected_v=negative_v[17]?$signed(negative_result_v):$signed(positive_v);
     wire signed [31:0] signed_u={{15{selected_u[16]}},selected_u};
     wire signed [31:0] signed_v={{15{selected_v[16]}},selected_v};
-    wire signed [38:0] negative_q [15:16];
-    assign negative_q[15]=-$signed({1'b0,q[15]});
-    assign negative_q[16]=-$signed({1'b0,q[16]});
+    // -q for the two correction stages, registered as q advances into them
+    // (negative_q[n] always equals -q[n]), so the correction add does not
+    // follow a negation carry chain in the same clock.
+    reg signed [38:0] negative_q [15:16];
     always @(posedge clk) begin
         if (reset) begin
             valid <= 0; invalid_q <= 0; overflow <= 0;
@@ -493,6 +494,8 @@ module nano_uv_texture_pipeline (
             invalid_q[12] <= delayed_context11[46];
             overflow[12] <= delayed_context11[47];
             for(n=13;n<17;n=n+1)q[n] <= q[n-1];
+            negative_q[15] <= -$signed({1'b0,q[14]});
+            negative_q[16] <= -$signed({1'b0,q[15]});
             for(n=13;n<19;n=n+1)begin
                 tag[n] <= tag[n-1];
                 negative_u[n] <= negative_u[n-1];negative_v[n] <= negative_v[n-1];
@@ -534,6 +537,11 @@ module nano_uv_texture_pipeline (
             result_overflow <= overflow[17] || over_u || over_v;
         end
     end
+`ifndef SYNTHESIS
+    always @(posedge clk) if(!reset&&valid[16]&&(negative_q[15]!==-$signed({1'b0,q[15]})||
+        negative_q[16]!==-$signed({1'b0,q[16]})))
+        $fatal(1,"registered negative q differs");
+`endif
 endmodule
 
 

@@ -143,7 +143,7 @@ def main():
     parser.add_argument("--check", action="store_true", help="compile/run a small RTL/C++/SDL toolchain test")
     parser.add_argument("--verbose", action="store_true", help="show compiler output as it is produced")
     parser.add_argument("--synth", action="store_true")
-    parser.add_argument("--board-core", action="store_true", help="Simulate the Tang board core profile: 50.4 MHz core, 25.2 MHz pixel/host ticks")
+    parser.add_argument("--board-core", action="store_true", help="Simulate the Tang board core profile: 58.5 MHz core, 25.2 MHz pixel/host ticks, delayed SDRAM read capture")
     parser.add_argument("--run", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.headless_only and args.require_sdl: parser.error("--headless-only and --require-sdl cannot be combined")
@@ -173,8 +173,8 @@ def main():
         "-Wno-fatal", "-CFLAGS", shlex.join(cflags), "-o", output.as_posix()]
     if ldflags: command += ["-LDFLAGS", shlex.join(ldflags)]
     if args.board_core:
-        command += ["-GCORE_HZ=50400000", "-GPIXEL_DIVIDER=2", "-GEXTERNAL_PIXEL_TICK=1",
-                    "-GREFRESH_INTERVAL=787", "-GHOST_DIVIDER_METADATA=0"]
+        command += ["-GCORE_HZ=58500000", "-GPIXEL_DIVIDER=2", "-GEXTERNAL_PIXEL_TICK=1", "-GPOWERUP_CYCLES=12000", "-GSDRAM_READ_DELAY=1",
+                    "-GREFRESH_INTERVAL=908", "-GHOST_DIVIDER_METADATA=0"]
     command += [path.as_posix() for path in rtl + cpp]
     print("Building Verilator GPU from functional RTL...", flush=True)
     run(command, build / "verilator-build.log")
@@ -183,7 +183,7 @@ def main():
         "device": "GW2AR-LV18QN88C8/I7", "family": "GW2A-18C",
         "simulation_backend": "verilator", "sdl_enabled": sdl,
         "board_core_profile": args.board_core,
-        "board_core_profile_scope": "50.4 MHz core/SDRAM with external 25.2 MHz pixel ticks and a 25.2 MHz virtual host; TMDS serializers and board pins are outside this core simulation" if args.board_core else None,
+        "board_core_profile_scope": "58.5 MHz core/SDRAM (falling-edge DQ register modelled as a one-cycle read delay) with external 25.2 MHz pixel ticks and a 25.2 MHz virtual host, 252 of every 585 core cycles; TMDS serializers and board pins are outside this core simulation" if args.board_core else None,
         "cpp_device_backends_linked": False,
         "scope": "Functional command-to-pixel core; production clocking, TMDS wrapper and board pins are not integrated",
         "whole_gpu_fit_qualified": False,

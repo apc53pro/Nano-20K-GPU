@@ -22,10 +22,11 @@ sys.dont_write_bytecode = True
 DEVICE = "GW2AR-LV18QN88C8/I7"
 FAMILY = "GW2AR-18C"
 # AGENTS.md addendum 2026-11-13: the user keeps the toolchain whose image reaches the
-# faster clock; V1.9.8.11 beat the signed V1.9.11.03 on the current RTL.
-DEFAULT_GOWIN = r"C:\Gowin\Gowin_V1.9.8.11_Education\IDE\bin\gw_sh.exe"
+# faster clock. With the 58.5 MHz core PLL (2026-12-04) the signed V1.9.11.03 met
+# 58.5 MHz (58.58) while V1.9.8.11 reached 57.84 MHz at best.
+DEFAULT_GOWIN = r"C:\Gowin\Gowin_V1.9.11.03_Education_x64\IDE\bin\gw_sh.exe"
 # Required clocks (Gowin-derived names) and their targets in MHz.
-REQUIRED = {"clk27": 27.0, "gpu_hclk": 25.2, "core_div/CLKOUT.default_gen_clk": 50.4,
+REQUIRED = {"clk27": 27.0, "gpu_hclk": 25.2, "core_clk": 58.5,
             "pixel_div/CLKOUT.default_gen_clk": 25.2}
 # Reset-release paths that may show negative slack. Each is an asynchronous
 # assert into a synchronizer (power-on into the core/pixel reset pipes) or the
@@ -101,7 +102,7 @@ def main():
               "toolchain": toolchain(args.gowin), "gowin_shell": args.gowin,
               "toolchain_signature": signature(args.gowin),
               "source_sha256": hashes, "place_option": args.place_option, "route_option": args.route_option,
-              "profile": "gpu-video-50mhz", "core_mhz": 50.4, "pixel_mhz": 25.2, "serial_mhz": 126.0,
+              "profile": "gpu-video-58mhz", "core_mhz": 58.5, "pixel_mhz": 25.2, "serial_mhz": 126.0,
               "host_max_mhz": 25.2, "command_player": False, "hardware_tested": False,
               "external_io_timing_measured": False, "upload_ready": False,
               "agents_exception": ("AGENTS.md addenda 2026-11-07 and 2026-11-13: the SiP SDRAM connection cannot "
@@ -139,6 +140,13 @@ def main():
     sdc.write_text("create_clock -name clk27 -period 37.037 [get_ports {clk27}]\n"
                    "create_clock -name gpu_hclk -period 39.683 [get_ports {gpu_hclk}]\n"
                    "set_clock_groups -asynchronous -group [get_clocks {gpu_hclk}]\n"
+                   # The core PLL (27/6*13 MHz) is unrelated to the video PLL.
+                   # Gowin cannot name its derived clock in SDC, so declare it.
+                   # Its only crossings are the Gray-coded pixel count and the
+                   # four pixel slots (tang20k_top.sv), safe by construction.
+                   "create_generated_clock -name core_clk -source [get_ports {clk27}] -master_clock clk27 "
+                   "-multiply_by 13 -divide_by 6 [get_pins {core_pll/CLKOUT}]\n"
+                   "set_clock_groups -asynchronous -group [get_clocks {core_clk}]\n"
                    "report_timing -setup -max_paths 400 -max_common_paths 1\n", newline="\n")
     tcl = project / "build.tcl"
     tcl.write_text("\n".join([f"set_device -name {FAMILY} {DEVICE}"] +

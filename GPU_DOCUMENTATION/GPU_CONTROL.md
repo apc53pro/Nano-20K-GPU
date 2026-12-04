@@ -118,11 +118,15 @@ the GPU core clock is a separate domain connected through native asynchronous
 FIFOs. Simulation selects approximately 25.2 MHz host clock and 100.8 MHz core
 clock. These are nominal profiles, not achieved board timings or a requirement
 that every physical host clock have a fixed phase relative to the core.
-The board image uses **50.4 MHz core/SDRAM**, **25.2 MHz pixels** and
-**126 MHz DDR serialization**, all from the onboard 27 MHz oscillator through
-one PLL and two CLKDIV5 blocks. Each physical pixel clock edge produces one
-synchronized scanout event in the core, and the core's rendered RGB565 drives
-HDMI at 640×480/60. The capability bank reports **50,400,000 core Hz**,
+The board image uses **58.5 MHz core/SDRAM**, **25.2 MHz pixels** and
+**126 MHz DDR serialization**, all from the onboard 27 MHz oscillator: a
+video PLL with a CLKDIV5 makes the pixel and serial clocks, and a separate
+core PLL makes the core clock, so core and pixel clocks are unrelated. Images
+before 2026-12-04 ran the core at 50.4 MHz. Each physical pixel clock edge
+produces one synchronized scanout event in the core (through a Gray-coded
+pixel count), and the core's rendered RGB565 drives HDMI at 640×480/60
+through a four-slot handoff that delays the picture by two pixels. The
+capability bank reports **58,500,000 core Hz**,
 host-divider metadata 0 (independent host clock) and pixel divider 2. Default
 logical-core simulation retains 100,800,000 / 4 / 4. Drivers read capabilities
 rather than assuming one profile. The image contains one fixed compile-time
@@ -951,15 +955,18 @@ faster clock (`AGENTS.md` addendum 2026-11-13), so that release used
 V1.9.8.11. For the current 0.3 RTL with host-clipped COPY, the two-bank
 seed ROM, flip-flop UV delay lines, two tile attachment sets, the
 128-line texture cache (2026-12-02) and parity color banks (2026-12-04),
-V1.9.8.11 at placement/routing 1/2 routes, reaching 59.882 MHz estimated
-core Fmax on the existing package pins and host-pad constraints; the
-signed V1.9.11.03 at 0/2 left 235 nets unrouted.
-`make tang20k` therefore selects V1.9.8.11 at 1/2, whose toolchain
-provenance stays unverified; the encrypted netlist prevents the SiP
-connection check with either version.
+V1.9.8.11 at placement/routing 1/2 routed at 59.882 MHz estimated core
+Fmax with the core at 50.4 MHz. The core then moved to its own 58.5 MHz
+PLL, with falling-edge SDRAM read capture and further timing fixes
+(2026-12-04). On that RTL the **signed V1.9.11.03 at 1/2** (without resource
+replication) meets 58.5 MHz (58.582 MHz estimated) on the existing package
+pins and host-pad constraints, while the best V1.9.8.11 route reached
+57.843 MHz. `make tang20k` therefore selects V1.9.11.03 at 1/2, whose
+Authenticode signature verifies its provenance; the encrypted netlist still
+prevents the SiP connection check.
 The architecture guide's section 12 links the source hashes, checked image
 metadata and all remaining reset-release violations. The design runs at
-50.4 MHz core/SDRAM, 25.2 MHz pixels and 126 MHz serialization.
+58.5 MHz core/SDRAM, 25.2 MHz pixels and 126 MHz serialization.
 
 **Board flash, 2026-12-02:** the current local build (SHA-256
 `189e0149…f5242c`, V1.9.8.11 at 1/2) was written to the SPI flash with the
@@ -967,8 +974,11 @@ signed Programmer V1.9.12.04 and verified; the FPGA reloaded it (status
 `0x6020`, user code `0x8E28`). It is not the repository programming file
 below. It faults on unclipped copies, so load firmware whose
 `NanoGpu::send_copy` clips first. With the RP2350 it draws some edges one
-pixel too wide (see the 2026-12-04 note at the top); the 2026-12-04 build (`2bb16f28…aee57f`)
-fixes that but has not been written to the board yet.
+pixel too wide (see the 2026-12-04 note at the top). The 2026-12-04 50.4 MHz
+build (`2bb16f28…aee57f`) fixes that, and the 58.5 MHz build
+(`9ff680b9…ec6d33`) adds the faster core clock; neither has been written to
+the board yet. If the 58.5 MHz image misbehaves on the board, the 50.4 MHz
+one is the fallback.
 
 The retained published image is **7,264,137 bytes**, SHA-256
 `39fc7dd67bec606d59837a5c23e6240df5203548889db74bc1dd1098ff131730`. It adds
@@ -1424,7 +1434,7 @@ There is no second host-domain copy of all 64 bytes.
 | 12 | u32 | Maximum request payload: 1024. |
 | 16 | u32 | Maximum primitive record size in bytes: 320. See section 6 for exact lengths. |
 | 20 | u32 | Maximum pass references: 1,048,576. |
-| 24 | u32 | Configured core Hz: board 50,400,000; default simulation 100,800,000. Not measured Fmax. |
+| 24 | u32 | Configured core Hz: board 58,500,000 (50,400,000 before 2026-12-04); default simulation 100,800,000. Not measured Fmax. |
 | 28 | u32 | Host-divider metadata: board 0 (independent), default simulation 4; host supplies its clock. |
 | 32 | u32 | Logical scanout pixel divider: board 2 (one synchronized physical pixel event per two core clocks), default simulation 4. |
 | 36 | u32 | RX FIFO bytes: 256. |

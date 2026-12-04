@@ -100,7 +100,8 @@ module nano_tile_renderer (
         {3{words[0][16]&&(words[1][7:0]==1||words[1][7:0]==4)}},
         (words[0][17]||words[0][18])};
     reg [3:0] edge_step;
-    reg signed [35:0] edge_a_product;
+    // The A product plus the edge's constant term, captured together.
+    reg signed [37:0] edge_partial;
     reg signed [18:0] skip_edge_threshold [0:2];
 
     // Explicit bit predicates avoid carry chains for constant viewport and
@@ -302,7 +303,18 @@ module nano_tile_renderer (
     wire triangle_inside=(edge_current[0]>0||(edge_current[0]==0&&words[29][0]))&&
         (edge_current[1]>0||(edge_current[1]==0&&words[33][0]))&&
         (edge_current[2]>0||(edge_current[2]==0&&words[37][0]));
-    wire inside_sample /*verilator public_flat_rd*/=(kind==0)?triangle_inside:grid_inside;
+    // Rectangles and sprites raster only inside their clipped window, so
+    // their window test is always true there (checked below). Kind-2 records
+    // keep the test registered, updated with every position change, which
+    // keeps four comparators off the raster-advance path (63 MHz timing).
+    reg line_inside;
+    wire inside_sample /*verilator public_flat_rd*/=(kind==0)?triangle_inside:((kind==2)?line_inside:1'b1);
+`ifndef SYNTHESIS
+    always @(posedge clk)
+        if(!reset&&(state==RASTER||state==RASTER_SKIP4||state==ROW_SKIP)&&kind!=0&&
+           inside_sample!==grid_inside)
+            $fatal(1,"registered/implied window test differs");
+`endif
     // Row exit. An edge whose x step A is <= 0 never improves to the right,
     // so once a sample fails it, every later sample of the row fails too.
     // Such a row ends now: ROW_SKIP takes the ordinary row step one clock
@@ -341,9 +353,27 @@ module nano_tile_renderer (
     wire [31:0] ram_depth_even=set_depth_even[draw_set], ram_depth_odd=set_depth_odd[draw_set];
     reg depth_read_odd;
     wire [23:0] stored_depth=depth_read_odd?ram_depth_odd[23:0]:ram_depth_even[23:0];
-    wire fast_commit=pending&&(!depth_test||depth_pass(pending_depth,stored_depth))&&!fault&&!reset;
+    // The depth test runs on all four RAM outputs at once, so the set and
+    // parity selects follow the comparators instead of sitting between the
+    // RAM outputs and their carry chains (63 MHz timing). Same results.
+    wire [1:0] set_even_pass, set_odd_pass;
+    // Written out rather than calling depth_pass: a continuous assignment
+    // re-evaluates on its operands, and the function reads depth_func
+    // implicitly.
+    for(genvar set=0;set<2;set=set+1) begin:depth_compare
+        wire [23:0] even=set_depth_even[set][23:0], odd=set_depth_odd[set][23:0];
+        assign set_even_pass[set]=depth_func==0?pending_depth<even:(depth_func==1?pending_depth<=even:1'b1);
+        assign set_odd_pass[set]=depth_func==0?pending_depth<odd:(depth_func==1?pending_depth<=odd:1'b1);
+    end
+    wire stored_pass=depth_read_odd?set_odd_pass[draw_set]:set_even_pass[draw_set];
+    wire fast_commit=pending&&(!depth_test||stored_pass)&&!fault&&!reset;
     wire pair_odd_commit=pending&&pending_pair&&
-        (!depth_test||depth_pass(pending_depth,ram_depth_odd[23:0]))&&!fault&&!reset;
+        (!depth_test||set_odd_pass[draw_set])&&!fault&&!reset;
+`ifndef SYNTHESIS
+    always @(posedge clk) if(!reset&&pending&&(stored_pass!==depth_pass(pending_depth,stored_depth)||
+        set_odd_pass[draw_set]!==depth_pass(pending_depth,ram_depth_odd[23:0])))
+        $fatal(1,"parallel depth test differs");
+`endif
     wire ext_write=(state==IDLE)&&(|pix_we)&&!fault&&!reset;
     wire color_primary_we=(ext_write&&pix_we[0])||(fast_commit&&color_write)||(fragment_color_write&&!fault&&!reset);
     wire depth_primary_we=(ext_write&&pix_we[1])||(fast_commit&&depth_write)||(fragment_depth_write&&!fault&&!reset);
@@ -456,8 +486,19 @@ module nano_tile_renderer (
     end
     wire signed [31:0] center=(edge_step[0])?(y0<<<4)+32'sd8:(x0<<<4)+32'sd8;
     wire signed [35:0] edge_product;
-    wire signed [37:0] edge_sum={{2{edge_a_product[35]}},edge_a_product}+
-        {{2{edge_product[35]}},edge_product}+{{6{current_edge_c[31]}},current_edge_c};
+    // The edge constant joins the A product when that product is captured
+    // (both share edge_index), so the B step adds a single term and one
+    // carry chain precedes the overflow check (63 MHz timing). Same sum.
+    wire signed [37:0] edge_sum=edge_partial+{{2{edge_product[35]}},edge_product};
+`ifndef SYNTHESIS
+    reg signed [35:0] edge_a_product;
+    always @(posedge clk)
+        if(state==EDGE_SETUP&&edge_step>=3&&!edge_result[0]) edge_a_product<=edge_product;
+        else if(state==EDGE_SETUP&&edge_step>=3&&!reset&&!fault&&
+            edge_sum!=={{2{edge_a_product[35]}},edge_a_product}+
+            {{2{edge_product[35]}},edge_product}+{{6{current_edge_c[31]}},current_edge_c})
+            $fatal(1,"edge setup partial sum differs");
+`endif
     nano_mult18 edge_multiplier(.clk(clk),.ce(1'b1),.reset(reset),
         .a(edge_launch?coefficient[17:0]:18'sd0),
         .b(edge_launch?center[17:0]:18'sd0),.product(edge_product));
@@ -587,7 +628,12 @@ module nano_tile_renderer (
         !(|(~passes_after_four&edge_never_rises));
     wire bulk_offset_x=(state==OFFSET_X)&&bulk_allowed_x&&(offset_x>=11'sd4);
     wire bulk_offset_y=(state==OFFSET_Y)&&bulk_allowed_y&&(offset_y>=10'sd4);
-    wire bulk_step=bulk_offset_x||bulk_offset_y||raster_skip4;
+    wire bulk_step_live=bulk_offset_x||bulk_offset_y||raster_skip4;
+    // bulk_step drives the step multiplexers of all seven 64-bit planes.
+    // It is registered from a prediction made one clock earlier from the
+    // same transitions the controller takes (63 MHz timing); the check
+    // below compares it with the live decode on every clock.
+    reg bulk_predict, bulk_step;
     wire offset_last_x=(offset_x==11'sd1)||(bulk_offset_x&&offset_x==11'sd4);
     wire offset_last_y=(offset_y==10'sd1)||(bulk_offset_y&&offset_y==10'sd4);
     wire signed [63:0] plane_next [0:6];
@@ -623,6 +669,28 @@ module nano_tile_renderer (
     // textured candidate keeps the current selection. Row ends prefetch dx;
     // penultimate samples prefetch dy. A one-pixel-wide span always uses dy.
     wire advance_raster=(state==RASTER)&&(!inside_sample||!need_texture||fragment_ready);
+    wire cmd_word_bad=cmd_word_we&&(state!=IDLE||cmd_word_index>=80);
+    wire controller_halt=fault||(tex_flush&&busy)||tex_fault||fragment_fault;
+    wire signed [10:0] offset_x_after=offset_x-(bulk_offset_x?11'sd4:11'sd1);
+    wire signed [9:0] offset_y_after=offset_y-(bulk_offset_y?10'sd4:10'sd1);
+    always @* begin
+        bulk_predict=0;
+        if(!controller_halt) case(state)
+        EDGE_SETUP: if(edge_step==8&&edge_sum[37:31]=={7{edge_sum[31]}}&&(|plane_enable))
+            bulk_predict=(offset_y!=0)?(bulk_allowed_y&&offset_y>=10'sd4):
+                ((offset_x!=0)&&bulk_allowed_x&&offset_x>=11'sd4);
+        OFFSET_Y: bulk_predict=!offset_last_y?(!cmd_word_bad&&bulk_allowed_y&&offset_y_after>=10'sd4):
+            ((offset_x!=0)&&bulk_allowed_x&&offset_x>=11'sd4);
+        OFFSET_X: bulk_predict=!offset_last_x&&!cmd_word_bad&&bulk_allowed_x&&offset_x_after>=11'sd4;
+        RASTER: bulk_predict=advance_raster&&!row_exit&&uncovered_batch;
+        default: begin end
+        endcase
+    end
+    always @(posedge clk) bulk_step<=!reset&&bulk_predict;
+`ifndef SYNTHESIS
+    always @(posedge clk) if(!reset&&bulk_step!==bulk_step_live)
+        $fatal(1,"registered bulk step differs");
+`endif
     wire first_step_y=!(|row_remaining_x);
     reg [1:0] coefficient_read_address;
     always @* begin
@@ -708,24 +776,24 @@ module nano_tile_renderer (
     end
 `endif
 
+    // Next line position, for the step below and its registered window test.
+    wire signed [16:0] line_twice_error=$signed({line_error[15],line_error})<<<1;
+    wire line_step_x=line_twice_error>=$signed({line_dy[15],line_dy});
+    wire line_step_y=line_twice_error<=$signed({line_dx[15],line_dx});
+    wire signed [10:0] line_next_x=line_step_x?x+$signed(line_sx[10:0]):x;
+    wire signed [9:0] line_next_y=line_step_y?y+$signed(line_sy[9:0]):y;
     task automatic advance_candidate(input use_pair);
         reg [2:0] stride;
-        reg signed [16:0] twice_error;
         reg signed [16:0] next_error;
         begin
             if(kind==2) begin
                 if(x==line_end_x&&y==line_end_y) state<=DRAIN;
                 else begin
-                    twice_error=$signed({line_error[15],line_error})<<<1;
                     next_error=$signed({line_error[15],line_error});
-                    if(twice_error>=$signed({line_dy[15],line_dy})) begin
-                        next_error=next_error+$signed({line_dy[15],line_dy});
-                        x<=x+$signed({{16{line_sx[15]}},line_sx});
-                    end
-                    if(twice_error<=$signed({line_dx[15],line_dx})) begin
-                        next_error=next_error+$signed({line_dx[15],line_dx});
-                        y<=y+$signed({{16{line_sy[15]}},line_sy});
-                    end
+                    if(line_step_x) next_error=next_error+$signed({line_dy[15],line_dy});
+                    if(line_step_y) next_error=next_error+$signed({line_dx[15],line_dx});
+                    x<=line_next_x; y<=line_next_y;
+                    line_inside<=line_next_x>=x0&&line_next_x<x1&&line_next_y>=y0&&line_next_y<y1;
                     line_error<=next_error[15:0]; state<=RASTER;
                 end
             end else if(state!=ROW_SKIP&&raster_step_x&&(!use_pair||(|remaining_x[4:1]))) begin
@@ -767,7 +835,7 @@ module nano_tile_renderer (
             sprite_span_x<=0;sprite_span_y<=0;
             source_x<=0;source_y<=0;source_start_x<=0;
             line_end_x<=0;line_end_y<=0;line_dx<=0;line_dy<=0;line_sx<=0;line_sy<=0;line_error<=0;
-            edge_step<=0;edge_a_product<=0;
+            edge_step<=0;edge_partial<=0;line_inside<=0;
             pending_pair<=0;pending_addr<=0;pending_depth<=0;pending_color<=0;
             for(i=0;i<3;i=i+1) begin edge_row[i]<=0;edge_current[i]<=0;end
             for(i=0;i<7;i=i+1) begin plane_row[i]<=0;plane_current[i]<=0;end
@@ -842,6 +910,9 @@ module nano_tile_renderer (
                     offset_y<=y0-$signed(words[9][9:0]);
                 end
                 line_error<=line_dx+line_dy;
+                // Window test at the raster start: the line's first point,
+                // or x0,y0 for other records (x,y are set to them here).
+                line_inside<=line_kind?grid_inside:((x0<x1)&&(y0<y1));
                 edge_step<=0;
                 if(((x0>=x1)||(y0>=y1))&&!words[1][18])state<=DRAIN;
                 // Every present descriptor must still reach cache validation,
@@ -872,7 +943,8 @@ module nano_tile_renderer (
             end
             EDGE_SETUP: begin
                 if(edge_step>=3) begin
-                    if(!edge_result[0]) edge_a_product<=edge_product;
+                    if(!edge_result[0]) edge_partial<={{2{edge_product[35]}},edge_product}+
+                        {{6{current_edge_c[31]}},current_edge_c};
                     else begin
                         edge_row[edge_index]<=edge_sum[31:0];
                         edge_current[edge_index]<=edge_sum[31:0];
