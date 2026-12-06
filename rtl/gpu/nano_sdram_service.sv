@@ -15,9 +15,7 @@
 // command edge, then seven data edges. READ beat zero is captured exactly
 // CAS_LATENCY rising edges after the READ command the chip establishes its
 // output. With sd_clk in phase with clk, the controller captures that OLD DQ
-// output on the following rising edge (CAS_LATENCY+1). A board that registers
-// DQ before the controller (the Tang top captures it on the falling edge)
-// sets READ_DELAY to the cycles that register adds. SDRAM DQM is active high;
+// output on the following rising edge (CAS_LATENCY+1). SDRAM DQM is active high;
 // client w_strb is active high byte-enable. Reset does not initialize SDRAM.
 // A logic reset masks/drives the remainder of an already accepted WRITE burst
 // before restarting the full initialization wait; it does not power-cycle the
@@ -27,7 +25,6 @@ module nano_sdram_service #(
     parameter integer POWERUP_CYCLES = 10080,
     parameter integer REFRESH_INTERVAL = 1575,
     parameter integer CAS_LATENCY = 3,
-    parameter integer READ_DELAY = 0,
     parameter integer T_RP = 3,
     parameter integer T_RCD = 3,
     parameter integer T_RFC = 9,
@@ -83,8 +80,7 @@ module nano_sdram_service #(
     localparam integer OWNER_BITS = (CLIENTS <= 2) ? 1 : $clog2(CLIENTS);
     localparam integer AGE_BITS = $clog2(REFRESH_INTERVAL + 2);
     localparam integer REFRESH_GUARD = 3 * (T_RP + T_RCD + T_RAS + T_RC +
-        CAS_LATENCY + READ_DELAY + 8 + T_WR + READ_TO_WRITE + WRITE_TO_READ + 4) + T_RP + 2;
-    localparam integer CAPTURE_EDGE = CAS_LATENCY + READ_DELAY;
+        CAS_LATENCY + 8 + T_WR + READ_TO_WRITE + WRITE_TO_READ + 4) + T_RP + 2;
     localparam [4:0] POWER_WAIT = 0, INIT_PRE = 1, INIT_PRE_WAIT = 2,
         INIT_REF_ONE = 3, INIT_REF_ONE_WAIT = 4, INIT_REF_TWO = 5,
         INIT_REF_TWO_WAIT = 6, INIT_MODE = 7, INIT_MODE_WAIT = 8,
@@ -149,17 +145,16 @@ module nano_sdram_service #(
     // Eight edges between column commands: one BL8 data window each.
     reg [2:0] column_gap;
 
-    // Read capture: a READ issued on edge t returns beat zero at
-    // t+CL+READ_DELAY+1.
+    // Read capture: a READ issued on edge t returns beat zero at t+CL+1.
     // Column commands are at least eight edges apart, so at most one segment
     // waits (pend_*) while another is captured (cap_*).
-    reg [CAPTURE_EDGE:0] read_pipe;
+    reg [CAS_LATENCY:0] read_pipe;
     reg [2:0] pend_prefix, cap_prefix, cap_beat;
     reg [3:0] pend_useful, cap_useful;
     reg [4:0] pend_index, cap_index;
     reg pend_slot, cap_slot;
     reg cap_active;
-    wire cap_start = read_pipe[CAPTURE_EDGE];
+    wire cap_start = read_pipe[CAS_LATENCY];
     wire read_capture = cap_start || cap_active;
     wire read_in_flight = (|read_pipe) || cap_active;
     wire [2:0] capture_beat = cap_start ? 3'd0 : cap_beat;
@@ -497,7 +492,7 @@ module nano_sdram_service #(
                 if (rc_wait[bank] != 0) rc_wait[bank] <= rc_wait[bank] - 1'b1;
                 if (wr_wait[bank] != 0) wr_wait[bank] <= wr_wait[bank] - 1'b1;
             end
-            read_pipe <= {read_pipe[CAPTURE_EDGE-1:0], read_command};
+            read_pipe <= {read_pipe[CAS_LATENCY-1:0], read_command};
             if (cap_start) begin
                 cap_active <= 1; cap_beat <= 1; cap_slot <= pend_slot;
                 cap_prefix <= pend_prefix; cap_useful <= pend_useful; cap_index <= pend_index;
@@ -648,7 +643,6 @@ module nano_sdram_service #(
         if (POWERUP_CYCLES < 1) $fatal(1, "nano_sdram_service requires a positive power-up interval");
         if (CLIENTS < 2 || CLIENTS > 16) $fatal(1, "nano_sdram_service CLIENTS must be 2..16");
         if (CAS_LATENCY < 2 || CAS_LATENCY > 3) $fatal(1, "nano_sdram_service supports CL2/CL3");
-        if (READ_DELAY < 0 || READ_DELAY > 1) $fatal(1, "nano_sdram_service READ_DELAY must be 0 or 1");
         if (REFRESH_INTERVAL <= REFRESH_GUARD + T_RFC + T_RP)
             $fatal(1, "nano_sdram_service refresh interval leaves no bounded service window");
         if (T_RP < 1 || T_RCD < 1 || T_RFC < 1 || T_MRD < 1 || T_WR < 1 ||

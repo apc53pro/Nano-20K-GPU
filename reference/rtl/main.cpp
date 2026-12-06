@@ -108,7 +108,6 @@ public:
     std::vector<std::uint16_t> working = std::vector<std::uint16_t>(screen_width * screen_height), display = working;
     std::vector<std::uint16_t> expected_scanout;
     std::uint64_t cycles = 0, completed_frames = 0, last_submission_cycles = 0;
-    std::uint32_t board_dq = 0xcdcdcdcdu; // board profile: falling-edge DQ register
     std::uint32_t board_ticks = 0;        // board profile: pixel/host tick accumulator
     std::uint64_t checked_scanout_frames = 0, black_scanout_frames = 0;
     unsigned active_pixels = 0;
@@ -173,13 +172,7 @@ public:
         pins.address=dut.sd_addr; pins.dq_oe=dut.sd_dq_oe; pins.dq_out=dut.sd_dq_out; pins.dqm=dut.sd_dqm;
         const bool pixel_tick = dut.video_pixel_ce;
         dut.clk = 1; dut.eval();
-#ifdef NANO_GPU_BOARD_PROFILE
-        // The board top registers DQ on the core falling edge; the core takes
-        // it one cycle later (SDRAM_READ_DELAY=1).
-        dut.sd_dq_in = board_dq; board_dq = memory.rising_edge(pins); dut.eval();
-#else
         dut.sd_dq_in = memory.rising_edge(pins); dut.eval();
-#endif
         context.timeInc(1); if (trace) trace->dump(context.time());
         ++cycles;
         if (profiling) sample_states();

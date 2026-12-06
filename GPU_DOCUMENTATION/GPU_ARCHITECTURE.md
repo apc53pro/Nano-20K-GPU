@@ -19,9 +19,10 @@ one PIO state machine and shares its GPU client between the terminal and the
 focused NARM application. Its rendering regression uses the software oracle.
 The board sources build a **58.5 MHz GPU core/SDRAM clock** (from its own PLL
 since 2026-12-04; 50.4 MHz before) with **25.2 MHz
-pixels** and 126 MHz DDR serialization. The 58.5 MHz image failed on the
-board (wrong glyph copies; section 12), so the board runs the 50.4 MHz
-image `2bb16f28…aee57f`. The GPU's rendered output drives HDMI;
+pixels** and 126 MHz DDR serialization. The first 58.5 MHz image failed on
+the board (every SDRAM read one word late; section 12), so the board runs
+the 50.4 MHz image `2bb16f28…aee57f`. The corrected 58.5 MHz image
+`9d7f2714…167c47` is built but not yet tested on the board. The GPU's rendered output drives HDMI;
 the user reported the terminal running on an earlier image. The previous
 image added the SKIP load flag to the pipelined SDRAM controller, word-wide
 display FIFO and tile clearing during stores; the user reported
@@ -90,7 +91,7 @@ board, the open-flow GPU image's host address latch failed while the same RTL
 built by the vendor Gowin EDA worked (section 14). The published image
 uses Gowin EDA V1.9.8.11 Education under the exception in `AGENTS.md`.
 Its 2026-11-13 addendum selects the installed version with the fastest
-qualifying route. The current RTL selects the signed V1.9.11.03 (section 12).
+qualifying route. The current RTL selects V1.9.8.11 again (section 12).
 
 | Physical resource | Device limit |
 | --- | ---: |
@@ -201,19 +202,24 @@ player or built-in demo scene.
 SDRAM commands, address, masks, DQ output and output enable are registered on
 the core rising edge. An ODDR forwards an inverted core clock, giving output
 signals approximately half a core period (8.5 ns) before the chip sampling
-edge. Input DQ is registered on the core **falling** edge, which coincides
-with the chip clock edge after the one that launched the data. That gives
-the full period, less tAC and pad delays, for setup, and the chip's output
-hold plus the clock-out and data-in pad delays for hold. The controller reads
-that register on the next rising edge: `nano_sdram_service` parameter
-`READ_DELAY` (`SDRAM_READ_DELAY` on the core) is 1 on the board, so beat zero
-is taken CAS latency + 2 rising edges after the READ command. A rising-edge
-capture, as used at 50.4 MHz, would leave only half a period (8.5 ns at
-58.5 MHz) for tAC and both pads. Output registers are not cleared by GPU logic
+edge. Input DQ is registered on the core **falling** edge, which is the chip
+clock edge whose beat it samples. A READ registered on rising edge e reaches
+the chip at T0 = e+0.5, so CAS-latency-3 beat zero belongs to T3 = e+3.5;
+the beat for chip edge Tk is valid from tAC after Tk-1 until tOH after Tk.
+The falling-edge register samples it at Tk less the clock-out and DQ-in
+delays, so the board tolerates about −2.5 to 11.6 ns of combined delay at
+58.5 MHz (tAC 5.5 ns, tOH 2.5 ns). The controller reads that register on the
+next rising edge, CAS latency + 1 edges after the READ, the same cycle as
+the 50.4 MHz design. A rising-edge capture, as used at 50.4 MHz, leaves only
+half a period less both delays. Taking the following falling-edge sample
+returns the next beat: the first 58.5 MHz image did that and shifted every
+read by one word (section 12). The board testbench models tAC, tOH and
+1–10 ns of board delay and checks that each beat reaches the core on the
+controller's edge. Output registers are not cleared by GPU logic
 reset, allowing already-issued write tails to drain.
-The board waits **12,000 core cycles (205.1 us)** before SDRAM initialization
-and uses refresh interval **908 cycles (15.52 us)** with the controller's
-early-service guard, which now includes the read delay. Both meet the
+The board waits **11,800 core cycles (201.7 us)** before SDRAM initialization
+and uses refresh interval **906 cycles (15.49 us)** with the controller's
+early-service guard. Both meet the
 200 us and 15.6 us requirements; they were chosen from equivalent values by
 a synthesis and routing sweep (section 12). CAS3 and BL8 use the
 controller's default bank timings (tRP/tRCD 3, tRFC 9, tRAS 6, tRC 9 cycles,
@@ -2058,8 +2064,10 @@ The fixes kept from the 63 MHz work are cycle-exact; each keeps the old
 logic as a simulation-only equivalence check that stops the run on any
 difference:
 
-- SDRAM read data is registered on the core falling edge and taken one
-  rising edge later (`SDRAM_READ_DELAY` 1; section 1).
+- SDRAM read data is registered on the core falling edge of its own chip
+  edge and taken on the next rising edge, the controller's unchanged
+  capture cycle (section 1). The first image took it one cycle later; see
+  the board result below.
 - The UV reconstruction registers its negated quotient terms.
 - The renderer compares stored depth for both attachment sets and both
   pixel parities in parallel and selects the result.
@@ -2072,31 +2080,19 @@ difference:
 
 GowinSynthesis maps the tile renderer about 1.4k LUTs larger or smaller
 depending on unrelated numeric constants. The power-up and refresh counts
-were therefore swept over equivalent values (all at least 200 µs and at
-most 15.6 µs) with synthesis-only runs, and the smallest variants were
-placed and routed. Of 15 place-and-route runs at 58.5 MHz, 12 left nets
-unrouted and only one of the other three met 58.5 MHz. The selected
-**12,000 / 908** cycles give 205.1 µs and 15.52 µs.
-
-| Gowin version, placement/routing | Core Fmax | Host Fmax | Logic (synthesis) | Logic (placed) | Registers | BSRAM | Board gates |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| [V1.9.11.03, 1/2](../docs/hardware/tang20k-58mhz-v1911.json) | 58.582 MHz | 26.285 MHz | 19,218/20,736 | 19,547/20,736 | 9,256 | 42/46 | Pass |
-| V1.9.8.11, 1/2 (best: constants 11,720 / 911) | 57.843 MHz | 31.344 MHz | – | 19,699/20,736 | – | 42/46 | Core below 58.5 MHz |
-
-Synthesis maps 14,581 LUTs, 4,445 ALUs and 32 SSRAMs. Resource replication
-(V1.9.11.03 only) made routing worse and is not used. Under the user's rule,
-the faster toolchain is kept: `make tang20k` now selects the signed
-V1.9.11.03 at 1/2. The route verified 26 package pins and passed the core,
-pixel and host-capture gates. The only violations are the 6 reset-release
-paths from the power-on counter into the pixel reset pipe and from the pixel
-reset into the serializers. The core clock is declared with
+are therefore swept over equivalent values (all at least 200 µs and at
+most 15.6 µs) with synthesis-only runs, and the smallest variants are
+placed and routed. Resource replication (V1.9.11.03 only) made routing
+worse and is not used. The core clock is declared with
 `create_generated_clock` (Gowin rejects its derived name in SDC) and is an
 asynchronous group, so the pixel-count synchronizer and the four pixel
-slots are excluded from timing by design. The core estimate has 0.08 MHz
-of margin; it is a tool estimate on this placement, not a measured margin.
-The [functional report](../docs/hardware/tang20k-58mhz-functional.json)
-covers the board-wrapper test with both PLL models and the five full-GPU
-cases at the 58.5 MHz tick ratio. On 2026-12-06 the image (SHA-256
+slots are excluded from timing by design.
+
+**First image (2026-12-04), withdrawn.** Of 15 place-and-route runs, 12 left
+nets unrouted; the signed V1.9.11.03 at 1/2 with 12,000 / 908 cycles met
+58.5 MHz (58.582 MHz; [report](../docs/hardware/tang20k-58mhz-v1911.json),
+[functional report](../docs/hardware/tang20k-58mhz-functional.json)).
+On 2026-12-06 that image (SHA-256
 `9ff680b9…ec6d33`) was written to the SPI flash with the signed Programmer
 V1.9.12.04 and verified; the FPGA reloaded it (status `0x6020`, user code
 `0xE4F1`). **It fails on the board.** The RP2350 boot screen came up, but the
@@ -2104,12 +2100,48 @@ text glyphs it copies from the font texture are wrong: every other
 16-pixel character cell of the title is blank and other glyphs are
 fragments of the wrong font area. Clears and the host link work. The
 50.4 MHz image above, whose only differences are this section's changes,
-draws correctly, so the fault lies in them. The cause is not yet found; the
-first suspect is the falling-edge SDRAM read capture, whose window was
-checked only against a simulation model, not the real SDRAM's delays. The
-board went back to the 50.4 MHz image the same day. Until a 58.5 MHz image
-passes on the board, the current sources do not produce a working board
-image.
+draws correctly, so the fault lies in them. The board went back to the
+50.4 MHz image the same day.
+
+**Cause.** That image added a cycle of read delay (`SDRAM_READ_DELAY` 1) for
+the falling-edge DQ register. The register's sample one edge after the
+controller's capture cycle belongs to the chip's next edge, so every SDRAM
+read returned the following 32-bit word. Simulation missed it because the
+C++ SDRAM model delayed its own zero-delay data by the same cycle, and the
+board testbench checked only the register, not which beat reached the
+controller. Streaming reads such as scanout only moved two pixels; each
+terminal redraw copies the screen in 32-pixel bursts, so content moved two
+pixels left per redraw and white (the undriven bus) filled the end of each
+burst, which matches the screenshot after about six redraws. Every client
+that reads SDRAM was affected. The delay parameter is removed: the
+controller takes the falling-edge sample of the beat's own chip edge, and
+the board testbench now models the chip's read timing (section 1). With
+the removed delay its check fails as the board did.
+
+**Corrected image (2026-12-06).** With the read delay removed, the
+12,000 / 908 mapping no longer routed (5 option pairs over both versions,
+88–894 unrouted nets each). A new synthesis sweep chose **11,800 / 906**
+cycles (201.7 µs, 15.49 µs). Of its routes, three met 58.5 MHz:
+
+| Gowin version, constants, placement/routing | Core Fmax | Host Fmax | Pixel Fmax | Logic (synthesis) | Logic (placed) | Registers | BSRAM | Board gates |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| [V1.9.8.11, 11,800 / 906, 1/2](../docs/hardware/tang20k-58mhz-v1908.json) | 58.749 MHz | 33.759 MHz | 75.240 MHz | 19,289/20,736 | 19,620/20,736 | 9,331 | 42/46 | Pass |
+| V1.9.11.03, 12,000 / 908, 1/0 | 58.533 MHz | 28.028 MHz | 85.179 MHz | – | 19,408/20,736 | – | 42/46 | Not selected |
+| V1.9.11.03, 11,800 / 906, 1/2 | 58.507 MHz | 28.536 MHz | 73.177 MHz | 19,158/20,736 | 19,492/20,736 | – | 42/46 | Not selected |
+
+Synthesis maps 14,670 LUTs, 4,445 ALUs and 29 SSRAMs. Under the user's rule
+the faster toolchain is kept, so `make tang20k` selects V1.9.8.11 at 1/2
+again; its provenance remains unverified (`AGENTS.md`). The route verified
+26 package pins and passed the core, pixel and host-capture gates. The only
+violations are the 6 reset-release paths: power-on counter into the two
+pixel reset flip-flops (−5.682 ns) and pixel reset into the four
+serializers (−0.430 ns). The core estimate has 0.25 MHz of margin; it is a
+tool estimate on this placement, not a measured margin. The
+[functional report](../docs/hardware/tang20k-58mhz-v1908-functional.json)
+covers the board-wrapper test, including the SDRAM read-timing check, and
+the five full-GPU cases at the 58.5 MHz tick ratio. The image (SHA-256
+`9d7f2714…167c47`, user code `0x522F`) has not been written to the board
+yet; the 50.4 MHz image stays the fallback.
 
 ## 13. Simulator, reference and performance evidence
 
@@ -2829,8 +2861,8 @@ make tang20k-test
 make tang20k
 ```
 
-`make tang20k` uses the signed Gowin EDA V1.9.11.03 by default, the faster
-route on the current RTL (see section 12).
+`make tang20k` uses Gowin EDA V1.9.8.11 by default, the faster route on the
+current RTL (see section 12).
 Set `GOWIN_SH` to select another `gw_sh.exe`.
 
 `make tang20k-test` checks wrapper clock ratios, SDRAM output phase/registers,

@@ -100,17 +100,22 @@ module tang20k_top (
         dq_registered<=dq_out;dq_enable<=dq_oe;
     end
     assign IO_sdram_dq=dq_enable ? dq_registered : 32'bz;
-    // Read data: the chip's clock rises on the core's falling edge and its
-    // output is valid from tAC after one chip edge until tOH after the next.
-    // Capturing on the following falling core edge centres that window; the
-    // controller then reads this register one rising edge later
-    // (SDRAM_READ_DELAY). A rising-edge capture leaves only half a period.
+    // Read data: the chip samples on its clock edge Tk, which is the core's
+    // falling edge. The beat for edge Tk is valid from tAC after Tk-1 until
+    // tOH after Tk. A READ registered at rising edge e reaches the chip at
+    // T0 = e+0.5, so CL=3 beat zero belongs to T3 = e+3.5. This falling-edge
+    // register samples it there, at chip time T3 minus the clock-out and
+    // DQ-in delays, near the middle of its window, and the controller reads
+    // it at rising edge e+4 (CAS_LATENCY+1), the same cycle as before. Taking
+    // the e+4.5 sample instead returns the NEXT beat: every read shifts one
+    // word (the failed 2026-12-06 image 9ff680b9). A rising-edge capture at
+    // e+4 leaves only the half period minus those delays.
     reg [31:0] dq_captured=0;
     always @(negedge core_clk) dq_captured<=IO_sdram_dq;
     wire [15:0] rgb;
     wire hs,vs,de,pixel_ce;
-    // 205.1 us power-up, refresh every 15.52 us; sweep-chosen (GPU_ARCHITECTURE.md section 12).
-    nano_gpu_core #(.POWERUP_CYCLES(12000),.REFRESH_INTERVAL(908),.SDRAM_READ_DELAY(1),
+    // 201.7 us power-up, refresh every 15.49 us; sweep-chosen (GPU_ARCHITECTURE.md section 12).
+    nano_gpu_core #(.POWERUP_CYCLES(11800),.REFRESH_INTERVAL(906),
         .CORE_HZ(58500000),.PIXEL_DIVIDER(2),.HOST_DIVIDER_METADATA(0),.EXTERNAL_PIXEL_TICK(1)) core (
         .clk(core_clk),.reset(reset),.host_clk(gpu_hclk),.abort_request(gpu_abort),
         .pixel_advance(pixel_advance),

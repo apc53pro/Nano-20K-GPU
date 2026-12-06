@@ -63,6 +63,69 @@ module tang20k_board_tb;
   if(dut.dq_captured!==dq_at_fall || dut.core.sd_dq_in!==dq_at_fall) $fatal(1,"SDRAM read capture not on the falling core edge");
   checks=checks+1;
  end
+ // SDRAM read timing at the pins. The chip clock reaches the die
+ // clock_out_ns after O_sdram_clk and DQ returns dq_in_ns later. A READ
+ // sampled on chip edge T0 returns beat j for sampling edge T(CL+j); a beat
+ // is valid from tAC after the previous chip edge until tOH after its own.
+ // The controller's contract: for a READ on the pins from core edge e, the
+ // core's rising edge e+CL+1+j holds beat j. Checked across board delays
+ // (clock out plus DQ in) from 1 to 10 ns.
+ localparam integer CL=3;
+ localparam real T_AC=5.5,T_OH=2.5;
+ real clock_out_ns=0.5,dq_in_ns=0.5;
+ reg sweep_done=0;
+ reg [31:0] beat_label[0:63];reg beat_valid[0:63];
+ integer fpga_edge=0,j;
+ reg [31:0] chip_dq=32'bz,dq_pin=32'bz;
+ initial for(j=0;j<64;j=j+1) beat_valid[j]=0;
+ always @(chip_dq) dq_pin<=#(dq_in_ns) chip_dq;
+ assign IO_sdram_dq=dq_pin;
+ task automatic die_edge(input integer k,input bit read);
+  integer b;
+  begin
+   #(clock_out_ns);
+   if(read) for(b=0;b<8;b=b+1) begin
+    beat_label[(k+CL+b)%64]={k[15:0],16'(b)};beat_valid[(k+CL+b)%64]=1;
+   end
+   #(T_OH);chip_dq=beat_valid[k%64] ? 32'bx : 32'bz;beat_valid[k%64]=0;
+   #(T_AC-T_OH);chip_dq=beat_valid[(k+1)%64] ? beat_label[(k+1)%64] : 32'bz;
+  end
+ endtask
+ always @(posedge O_sdram_clk) begin
+  fpga_edge=fpga_edge+1;
+  fork die_edge(fpga_edge,!O_sdram_cs_n && O_sdram_ras_n && !O_sdram_cas_n && O_sdram_wen_n); join_none
+ end
+ // Expected beats per core edge, recorded when the READ reaches the pins.
+ reg [31:0] expect_beat[0:63];reg expect_valid[0:63];
+ initial for(j=0;j<64;j=j+1) expect_valid[j]=0;
+ integer read_checks=0;
+ always @(posedge dut.core_clk) begin
+  #0.2;
+  if(expect_valid[cores%64]) begin
+   if(dut.core.sd_dq_in!==expect_beat[cores%64])
+    $fatal(1,"SDRAM beat %0h reached the core as %0h (board delay %.1f ns)",expect_beat[cores%64],dut.core.sd_dq_in,clock_out_ns+dq_in_ns);
+   expect_valid[cores%64]=0;read_checks=read_checks+1;checks=checks+1;
+  end
+  if(!dut.reset && !O_sdram_cs_n && O_sdram_ras_n && !O_sdram_cas_n && O_sdram_wen_n)
+   for(j=0;j<8;j=j+1) begin
+    expect_beat[(cores+CL+1+j)%64]={fpga_edge[15:0]+16'd1,16'(j)};expect_valid[(cores+CL+1+j)%64]=1;
+   end
+ end
+ // Change the board delay between bursts only.
+ task set_delay(input real out_ns,input real in_ns);
+  begin
+   @(posedge dut.core_clk);while(dut.core.stamp[3:0]!=12) @(posedge dut.core_clk);
+   clock_out_ns=out_ns;dq_in_ns=in_ns;
+  end
+ endtask
+ initial begin
+  wait(dut.locked);
+  set_delay(0.5,0.5);repeat(40) @(posedge dut.core_clk);
+  set_delay(2.0,2.0);repeat(40) @(posedge dut.core_clk);
+  set_delay(3.0,4.0);repeat(40) @(posedge dut.core_clk);
+  set_delay(4.0,6.0);repeat(40) @(posedge dut.core_clk);
+  sweep_done=1;
+ end
  // Pixel handoff across unrelated clocks: each pixel edge takes the slot
  // the core wrote three edges earlier, well before the capture, and the
  // sequence of core pixels arrives in order with none lost or repeated.
@@ -130,7 +193,9 @@ module tang20k_board_tb;
    gpu_reset_n=0;#(23+release_phase*3);gpu_reset_n=1;
    repeat(15) @(posedge dut.pixel_clk);
   end
-  $display("PASS board wrapper: %0d clock/SDRAM pad/bus checks, closest pixel-slot write %.1f ns before capture",checks,slot_margin);$finish;
+  wait(sweep_done);
+  if(read_checks<80 || clock_out_ns+dq_in_ns<10) $fatal(1,"SDRAM read beats not checked across board delays");
+  $display("PASS board wrapper: %0d clock/SDRAM pad/bus checks (%0d read beats, 1-10 ns board delay), closest pixel-slot write %.1f ns before capture",checks,read_checks,slot_margin);$finish;
  end
  initial begin #100000;$fatal(1,"board wrapper timeout");end
 endmodule

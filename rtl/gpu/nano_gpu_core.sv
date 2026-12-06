@@ -5,8 +5,6 @@ module nano_gpu_core #(
     parameter integer POWERUP_CYCLES = 10080,
     parameter integer REFRESH_INTERVAL = 1575,
     parameter integer SDRAM_CAS_LATENCY = 3,
-    // Cycles a board register adds between the DQ pins and the controller.
-    parameter integer SDRAM_READ_DELAY = 0,
     parameter integer SDRAM_T_RP = 3,
     parameter integer SDRAM_T_RCD = 3,
     parameter integer SDRAM_T_RFC = 9,
@@ -1403,7 +1401,7 @@ module nano_gpu_core #(
         .cmd_pop(host_cmd_pop),.payload_req(payload_req),.payload_offset(payload_offset),.payload_valid(payload_valid),.payload_data(payload_data),
         .response_valid(response_valid),.response_ready(response_ready),.response_data(response_data),.fault(host_fault),.recovering(host_recovering));
     nano_sdram_service #(.POWERUP_CYCLES(POWERUP_CYCLES),.REFRESH_INTERVAL(REFRESH_INTERVAL),
-        .CAS_LATENCY(SDRAM_CAS_LATENCY),.READ_DELAY(SDRAM_READ_DELAY),.T_RP(SDRAM_T_RP),.T_RCD(SDRAM_T_RCD),
+        .CAS_LATENCY(SDRAM_CAS_LATENCY),.T_RP(SDRAM_T_RP),.T_RCD(SDRAM_T_RCD),
         .T_RFC(SDRAM_T_RFC),.T_MRD(SDRAM_T_MRD),.T_WR(SDRAM_T_WR),
         .T_RAS(SDRAM_T_RAS),.T_RC(SDRAM_T_RC),
         .READ_TO_WRITE(SDRAM_READ_TO_WRITE),.WRITE_TO_READ(SDRAM_WRITE_TO_READ)) memory_service (

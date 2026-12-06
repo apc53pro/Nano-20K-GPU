@@ -22,9 +22,9 @@ sys.dont_write_bytecode = True
 DEVICE = "GW2AR-LV18QN88C8/I7"
 FAMILY = "GW2AR-18C"
 # AGENTS.md addendum 2026-11-13: the user keeps the toolchain whose image reaches the
-# faster clock. With the 58.5 MHz core PLL (2026-12-04) the signed V1.9.11.03 met
-# 58.5 MHz (58.58) while V1.9.8.11 reached 57.84 MHz at best.
-DEFAULT_GOWIN = r"C:\Gowin\Gowin_V1.9.11.03_Education_x64\IDE\bin\gw_sh.exe"
+# faster clock. With the 58.5 MHz core PLL and corrected SDRAM read capture
+# (2026-12-06) V1.9.8.11 reached 58.75 MHz, V1.9.11.03 58.53 MHz at best.
+DEFAULT_GOWIN = r"C:\Gowin\Gowin_V1.9.8.11_Education\IDE\bin\gw_sh.exe"
 # Required clocks (Gowin-derived names) and their targets in MHz.
 REQUIRED = {"clk27": 27.0, "gpu_hclk": 25.2, "core_clk": 58.5,
             "pixel_div/CLKOUT.default_gen_clk": 25.2}

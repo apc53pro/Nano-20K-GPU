@@ -9,7 +9,7 @@ module nano_gpu_core #(
     parameter integer SDRAM_T_RP=3, SDRAM_T_RCD=3, SDRAM_T_RFC=9,
     parameter integer SDRAM_T_MRD=3, SDRAM_T_WR=3, SDRAM_T_RAS=6,
     parameter integer SDRAM_T_RC=9, SDRAM_READ_TO_WRITE=2,
-    parameter integer SDRAM_WRITE_TO_READ=2, SDRAM_CAS_LATENCY=3, SDRAM_READ_DELAY=0
+    parameter integer SDRAM_WRITE_TO_READ=2, SDRAM_CAS_LATENCY=3
 )(
     input wire clk, input wire reset, input wire host_clk, input wire abort_request,
     input wire pixel_advance,
@@ -44,9 +44,12 @@ module nano_gpu_core #(
     end
     always @(posedge clk) if(reset) stamp<=0;else stamp<=stamp+1;
     assign sd_clk=clk;
-    assign sd_cke=!reset;assign sd_cs_n=reset;assign sd_ras_n=1;assign sd_cas_n=1;assign sd_we_n=1;
+    // A READ every 16 cycles; its beats return while the FPGA leaves DQ
+    // undriven, and the FPGA drives DQ in cycles 13..15 of each period.
+    wire read_cmd=!reset && stamp[3:0]==0;
+    assign sd_cke=!reset;assign sd_cs_n=reset;assign sd_ras_n=1;assign sd_cas_n=!read_cmd;assign sd_we_n=1;
     assign sd_addr=stamp[10:0];assign sd_ba=stamp[12:11];assign sd_dqm=0;
-    assign sd_dq_out={stamp,stamp};assign sd_dq_oe=stamp[0];
+    assign sd_dq_out={stamp,stamp};assign sd_dq_oe=stamp[3:0]>=13;
     reg [15:0] pixel_stamp=0;
     // Like scanout: outputs change on the edge ending the advance cycle and
     // video_pixel_ce marks the cycle after it.

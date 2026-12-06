@@ -958,12 +958,12 @@ seed ROM, flip-flop UV delay lines, two tile attachment sets, the
 V1.9.8.11 at placement/routing 1/2 routed at 59.882 MHz estimated core
 Fmax with the core at 50.4 MHz. The core then moved to its own 58.5 MHz
 PLL, with falling-edge SDRAM read capture and further timing fixes
-(2026-12-04). On that RTL the **signed V1.9.11.03 at 1/2** (without resource
-replication) meets 58.5 MHz (58.582 MHz estimated) on the existing package
-pins and host-pad constraints, while the best V1.9.8.11 route reached
-57.843 MHz. `make tang20k` therefore selects V1.9.11.03 at 1/2, whose
-Authenticode signature verifies its provenance; the encrypted netlist still
-prevents the SiP connection check.
+(2026-12-04); its SDRAM read capture was corrected on 2026-12-06. On that
+RTL **V1.9.8.11 at 1/2** meets 58.5 MHz (58.749 MHz estimated) on the
+existing package pins and host-pad constraints, while the best signed
+V1.9.11.03 route reached 58.533 MHz. `make tang20k` therefore selects
+V1.9.8.11 at 1/2 again; its provenance stays unverified and the encrypted
+netlist still prevents the SiP connection check.
 The architecture guide's section 12 links the source hashes, checked image
 metadata and all remaining reset-release violations. The design runs at
 58.5 MHz core/SDRAM, 25.2 MHz pixels and 126 MHz serialization.
@@ -978,13 +978,15 @@ pixel too wide (see the 2026-12-04 note at the top). The 2026-12-04 50.4 MHz
 build (`2bb16f28…aee57f`) fixes that, and the 58.5 MHz build
 (`9ff680b9…ec6d33`) adds the faster core clock. On 2026-12-06 the 58.5 MHz
 image replaced it in the SPI flash (verified; status `0x6020`, user code
-`0xE4F1`). It failed with the RP2350: text glyphs copied from the font come
-out wrong (blank or fragmented cells; see GPU_ARCHITECTURE.md section 12).
+`0xE4F1`). It failed with the RP2350: every SDRAM read returned the next
+32-bit word, so text glyphs copied from the font came out wrong (blank or
+fragmented cells). GPU_ARCHITECTURE.md section 12 gives the cause and fix.
 The same day the 50.4 MHz image replaced it (verified; status `0x6020`,
 user code `0x8B03`); it draws text correctly and fixes the wide edges. **The
 board runs the 50.4 MHz image**, which reports 50,400,000 core Hz in
-capability offset 24. The current 58.5 MHz sources are not yet a working
-board image.
+capability offset 24. The corrected 58.5 MHz build (`9d7f2714…167c47`,
+V1.9.8.11 at 1/2, user code `0x522F`) has not been written to the board
+yet; if it misbehaves, the 50.4 MHz image stays the fallback.
 
 The retained published image is **7,264,137 bytes**, SHA-256
 `39fc7dd67bec606d59837a5c23e6240df5203548889db74bc1dd1098ff131730`. It adds
