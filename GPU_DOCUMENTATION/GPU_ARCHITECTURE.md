@@ -2092,8 +2092,11 @@ slots are excluded from timing by design. The core estimate has 0.08 MHz
 of margin; it is a tool estimate on this placement, not a measured margin.
 The [functional report](../docs/hardware/tang20k-58mhz-functional.json)
 covers the board-wrapper test with both PLL models and the five full-GPU
-cases at the 58.5 MHz tick ratio. The image (SHA-256 `9ff680b9…ec6d33`) has
-not been written to the board yet; the 50.4 MHz image above is the fallback.
+cases at the 58.5 MHz tick ratio. On 2026-12-06 the image (SHA-256
+`9ff680b9…ec6d33`) was written to the SPI flash with the signed Programmer
+V1.9.12.04 and verified; the FPGA reloaded it (status `0x6020`, user code
+`0xE4F1`). It is not yet tested with the RP2350; if it misbehaves, the
+50.4 MHz image above is the fallback.
 
 ## 13. Simulator, reference and performance evidence
 

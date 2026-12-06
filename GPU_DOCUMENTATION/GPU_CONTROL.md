@@ -976,9 +976,10 @@ below. It faults on unclipped copies, so load firmware whose
 `NanoGpu::send_copy` clips first. With the RP2350 it draws some edges one
 pixel too wide (see the 2026-12-04 note at the top). The 2026-12-04 50.4 MHz
 build (`2bb16f28…aee57f`) fixes that, and the 58.5 MHz build
-(`9ff680b9…ec6d33`) adds the faster core clock; neither has been written to
-the board yet. If the 58.5 MHz image misbehaves on the board, the 50.4 MHz
-one is the fallback.
+(`9ff680b9…ec6d33`) adds the faster core clock. On 2026-12-06 the 58.5 MHz
+image replaced it in the SPI flash (verified; status `0x6020`, user code
+`0xE4F1`); it is not yet tested with the RP2350. If it misbehaves on the
+board, the 50.4 MHz image is the fallback.
 
 The retained published image is **7,264,137 bytes**, SHA-256
 `39fc7dd67bec606d59837a5c23e6240df5203548889db74bc1dd1098ff131730`. It adds
