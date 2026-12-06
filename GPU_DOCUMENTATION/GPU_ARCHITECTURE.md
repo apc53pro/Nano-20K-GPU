@@ -20,9 +20,10 @@ focused NARM application. Its rendering regression uses the software oracle.
 The board sources build a **58.5 MHz GPU core/SDRAM clock** (from its own PLL
 since 2026-12-04; 50.4 MHz before) with **25.2 MHz
 pixels** and 126 MHz DDR serialization. The first 58.5 MHz image failed on
-the board (every SDRAM read one word late; section 12), so the board runs
-the 50.4 MHz image `2bb16f28…aee57f`. The corrected 58.5 MHz image
-`9d7f2714…167c47` is built but not yet tested on the board. The GPU's rendered output drives HDMI;
+the board (every SDRAM read one word late; section 12). The corrected
+58.5 MHz image `9d7f2714…167c47` was written to the board on 2026-12-06,
+and the user reported that it works correctly with the RP2350; the 50.4 MHz
+image `2bb16f28…aee57f` is the fallback. The GPU's rendered output drives HDMI;
 the user reported the terminal running on an earlier image. The previous
 image added the SKIP load flag to the pipelined SDRAM controller, word-wide
 display FIFO and tile clearing during stores; the user reported
@@ -2140,8 +2141,12 @@ tool estimate on this placement, not a measured margin. The
 [functional report](../docs/hardware/tang20k-58mhz-v1908-functional.json)
 covers the board-wrapper test, including the SDRAM read-timing check, and
 the five full-GPU cases at the 58.5 MHz tick ratio. The image (SHA-256
-`9d7f2714…167c47`, user code `0x522F`) has not been written to the board
-yet; the 50.4 MHz image stays the fallback.
+`9d7f2714…167c47`, user code `0x522F`) was written to the board's SPI
+flash on 2026-12-06 with the signed Programmer V1.9.12.04 and verified; the
+FPGA reloaded it with status `0x6020` and user code `0x522F`. With the
+RP2350 the user reported that it works correctly. This is a functional
+report on one board, not a measured timing margin. The 50.4 MHz image
+stays the fallback.
 
 ## 13. Simulator, reference and performance evidence
 

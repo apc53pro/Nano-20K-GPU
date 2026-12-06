@@ -982,11 +982,12 @@ image replaced it in the SPI flash (verified; status `0x6020`, user code
 32-bit word, so text glyphs copied from the font came out wrong (blank or
 fragmented cells). GPU_ARCHITECTURE.md section 12 gives the cause and fix.
 The same day the 50.4 MHz image replaced it (verified; status `0x6020`,
-user code `0x8B03`); it draws text correctly and fixes the wide edges. **The
-board runs the 50.4 MHz image**, which reports 50,400,000 core Hz in
-capability offset 24. The corrected 58.5 MHz build (`9d7f2714…167c47`,
-V1.9.8.11 at 1/2, user code `0x522F`) has not been written to the board
-yet; if it misbehaves, the 50.4 MHz image stays the fallback.
+user code `0x8B03`); it draws text correctly and fixes the wide edges.
+Later on 2026-12-06 the corrected 58.5 MHz build (`9d7f2714…167c47`,
+V1.9.8.11 at 1/2) replaced it (verified; status `0x6020`, user code
+`0x522F`), and the user reported that it works correctly. **The board runs
+the corrected 58.5 MHz image**, which reports 58,500,000 core Hz in
+capability offset 24. The 50.4 MHz image is the fallback.
 
 The retained published image is **7,264,137 bytes**, SHA-256
 `39fc7dd67bec606d59837a5c23e6240df5203548889db74bc1dd1098ff131730`. It adds
