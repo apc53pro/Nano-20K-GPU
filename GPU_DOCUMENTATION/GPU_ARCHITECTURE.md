@@ -17,9 +17,11 @@ probe, is the authority for board resource and timing results. Hardware
 qualification remains incomplete. The MPC-2350 firmware drives the GPU with
 one PIO state machine and shares its GPU client between the terminal and the
 focused NARM application. Its rendering regression uses the software oracle.
-The board image runs a **58.5 MHz GPU core/SDRAM clock** (from its own PLL
+The board sources build a **58.5 MHz GPU core/SDRAM clock** (from its own PLL
 since 2026-12-04; 50.4 MHz before) with **25.2 MHz
-pixels** and 126 MHz DDR serialization. The GPU's rendered output drives HDMI;
+pixels** and 126 MHz DDR serialization. The 58.5 MHz image failed on the
+board (wrong glyph copies; section 12), so the board runs the 50.4 MHz
+image `2bb16f28…aee57f`. The GPU's rendered output drives HDMI;
 the user reported the terminal running on an earlier image. The previous
 image added the SKIP load flag to the pipelined SDRAM controller, word-wide
 display FIFO and tile clearing during stores; the user reported
@@ -2035,8 +2037,10 @@ than before, and the estimated core Fmax rises from 51.060 MHz to
 package pins, passed the core, pixel and host-capture gates and lists only
 the 8 reset-release paths. The
 [functional report](../docs/hardware/tang20k-split-color-functional.json)
-covers it. The image (SHA-256 `2bb16f28…aee57f`) has not been written to
-the board yet.
+covers it. On 2026-12-06 the image (SHA-256 `2bb16f28…aee57f`) was written
+to the SPI flash and verified (status `0x6020`, user code `0x8B03`). With the
+RP2350 it draws text correctly and the one-pixel-wide edges are gone. It is
+the image on the board.
 
 ### 58.5 MHz core on its own PLL (2026-12-04)
 
@@ -2095,8 +2099,17 @@ covers the board-wrapper test with both PLL models and the five full-GPU
 cases at the 58.5 MHz tick ratio. On 2026-12-06 the image (SHA-256
 `9ff680b9…ec6d33`) was written to the SPI flash with the signed Programmer
 V1.9.12.04 and verified; the FPGA reloaded it (status `0x6020`, user code
-`0xE4F1`). It is not yet tested with the RP2350; if it misbehaves, the
-50.4 MHz image above is the fallback.
+`0xE4F1`). **It fails on the board.** The RP2350 boot screen came up, but the
+text glyphs it copies from the font texture are wrong: every other
+16-pixel character cell of the title is blank and other glyphs are
+fragments of the wrong font area. Clears and the host link work. The
+50.4 MHz image above, whose only differences are this section's changes,
+draws correctly, so the fault lies in them. The cause is not yet found; the
+first suspect is the falling-edge SDRAM read capture, whose window was
+checked only against a simulation model, not the real SDRAM's delays. The
+board went back to the 50.4 MHz image the same day. Until a 58.5 MHz image
+passes on the board, the current sources do not produce a working board
+image.
 
 ## 13. Simulator, reference and performance evidence
 

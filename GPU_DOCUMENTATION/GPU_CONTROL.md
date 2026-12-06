@@ -118,7 +118,7 @@ the GPU core clock is a separate domain connected through native asynchronous
 FIFOs. Simulation selects approximately 25.2 MHz host clock and 100.8 MHz core
 clock. These are nominal profiles, not achieved board timings or a requirement
 that every physical host clock have a fixed phase relative to the core.
-The board image uses **58.5 MHz core/SDRAM**, **25.2 MHz pixels** and
+The board sources build **58.5 MHz core/SDRAM**, **25.2 MHz pixels** and
 **126 MHz DDR serialization**, all from the onboard 27 MHz oscillator: a
 video PLL with a CLKDIV5 makes the pixel and serial clocks, and a separate
 core PLL makes the core clock, so core and pixel clocks are unrelated. Images
@@ -978,8 +978,13 @@ pixel too wide (see the 2026-12-04 note at the top). The 2026-12-04 50.4 MHz
 build (`2bb16f28…aee57f`) fixes that, and the 58.5 MHz build
 (`9ff680b9…ec6d33`) adds the faster core clock. On 2026-12-06 the 58.5 MHz
 image replaced it in the SPI flash (verified; status `0x6020`, user code
-`0xE4F1`); it is not yet tested with the RP2350. If it misbehaves on the
-board, the 50.4 MHz image is the fallback.
+`0xE4F1`). It failed with the RP2350: text glyphs copied from the font come
+out wrong (blank or fragmented cells; see GPU_ARCHITECTURE.md section 12).
+The same day the 50.4 MHz image replaced it (verified; status `0x6020`,
+user code `0x8B03`); it draws text correctly and fixes the wide edges. **The
+board runs the 50.4 MHz image**, which reports 50,400,000 core Hz in
+capability offset 24. The current 58.5 MHz sources are not yet a working
+board image.
 
 The retained published image is **7,264,137 bytes**, SHA-256
 `39fc7dd67bec606d59837a5c23e6240df5203548889db74bc1dd1098ff131730`. It adds
