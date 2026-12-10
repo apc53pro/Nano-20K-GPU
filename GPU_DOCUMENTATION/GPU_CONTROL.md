@@ -168,12 +168,12 @@ The image is built with Gowin EDA. The reasons and
 the gates that could not be applied are recorded in `AGENTS.md`. Its
 [complete-board report](../docs/hardware/tang20k-board.json) verifies every
 package pin and meets the core/pixel/host clocks, with Gowin Fmax estimates of
-59.29 / 181.64 / 31.32 MHz against 50.4 / 25.2 / 25.2 MHz. The host figure
-now covers the bus pads: this build used uncommitted constraints that budget
-4 ns of board and PIO delay on each half-cycle pad path, as the report
-records. It is a tool estimate under that assumed delay, not a measured bus
-margin. The only negative-slack paths are reset-release paths, listed in the
-report. From
+58.749 / 75.240 / 33.759 MHz against 58.5 / 25.2 / 25.2 MHz. The host figure
+covers the bus pads: `scripts/build-tang20k.py` budgets 4 ns of board and PIO
+delay on each half-cycle pad path (committed 2026-12-10; earlier images used
+the same constraints from an uncommitted working copy). It is a tool estimate
+under that assumed delay, not a measured bus margin. The only negative-slack
+paths are reset-release paths, listed in the report. From
 2026-11-06 to 2026-11-07, a 6.3 MHz bus-test image with a constant-black
 raster replaced this profile during bus diagnosis; it is historical.
 
@@ -689,7 +689,7 @@ adds one idle rising edge, submits no packet and continues to the held read
 even if idle RVALID is wrong.
 
 It freshly selects register **65 / `0x41`**, whose immutable expected
-byte is **`0x03`** for 0.3 and **`0x02`** for the released 0.2 image. It releases all RP data outputs, asserts RD_N LOW with
+byte is **`0x03`** for 0.3, including the repository image, and **`0x02`** for earlier 0.2 images. It releases all RP data outputs, asserts RD_N LOW with
 WR_N/ALE_N HIGH, and clocks until RVALID is sampled HIGH or the 250 ms read
 timeout expires. It then **keeps HCLK HIGH and RD_N LOW**, including when the
 data is zero or RVALID timed out. An address-write/WREADY timeout instead
@@ -869,9 +869,10 @@ NARM program's commands through the firmware client and this repository's
 oracle, and compares the frames with independently computed images. A
 binning test (`tests/gpu/check_draw_sdk_binning.py`) checks that no kind-4
 reference fails the GPU's tile test and that no covered tile loses its
-reference. The replays need this branch's oracle, which speaks the
-firmware's protocol 0.3; an oracle built from `main` still reports 0.2, and
-the client then stops at `begin` with an invalid capability readback.
+reference. The replays need an oracle that speaks the firmware's protocol
+0.3, as `main` does since 2026-12-10; an oracle built from an earlier 0.2
+checkout reports 0.2, and the client then stops at `begin` with an invalid
+capability readback.
 
 `narm_gpu_try_present()` is exercised in the software model. The board still
 has intermittent failures with that path. While such a swap is pending,
@@ -931,9 +932,10 @@ retransmission in this protocol revision.
 
 ### Programming and first board bring-up
 
-The retained programming image below requires 0.2 firmware. Builds of the
-short-record RTL require packet minor 3 and record version 2 on the same
-pin assignments. A GPU program that writes version-1 records directly must
+The repository programming image below is the board's 0.3 image: it requires
+packet minor 3 and record version 2 on the same pin assignments, so pair it
+with 0.3 firmware. Earlier repository images, up to `39fc7dd6`, require 0.2
+firmware. A GPU program that writes version-1 records directly must
 be rebuilt for the new record version even when its firmware sends 0.3
 packets. Use a coordinated firmware and GPU build when switching versions.
 
@@ -989,14 +991,15 @@ V1.9.8.11 at 1/2) replaced it (verified; status `0x6020`, user code
 the corrected 58.5 MHz image**, which reports 58,500,000 core Hz in
 capability offset 24. The 50.4 MHz image is the fallback.
 
-The retained published image is **7,264,137 bytes**, SHA-256
-`39fc7dd67bec606d59837a5c23e6240df5203548889db74bc1dd1098ff131730`. It adds
-row exit and overlapped PRESENT, with no packet or capability change.
-Firmware that sends `PRESENT` and then uploads before reading the reply now
-overlaps them with the wait for vertical blank. On 2026-11-13 it was written
-to the board's SPI flash with `make tang20k-flash`, and the FPGA reloaded it
-(status `0x6020`, user code `0x04A2`); it has not yet been tested with the
-RP2350.
+The repository programming image is **7,264,137 bytes**, SHA-256
+`9d7f27140526d57bdccf491116fda53bd936ffe4b2b0e32cee6046618e167c47`: the
+corrected 58.5 MHz image the board runs (committed 2026-12-10). The previous
+repository image (`39fc7dd6…1730`, 50.4 MHz, protocol 0.2) added row exit and
+overlapped PRESENT, with no packet or capability change. Firmware that sends
+`PRESENT` and then uploads before reading the reply overlaps them with the
+wait for vertical blank. On 2026-11-13 it was written to the board's SPI
+flash with `make tang20k-flash`, and the FPGA reloaded it (status `0x6020`,
+user code `0x04A2`); it was never tested with the RP2350.
 The previous image (`ecc7030b…608c`) added early SDRAM command release and
 overlapped tile stores. On 2026-11-12 it was written to the board's SPI flash
 and verified, and the FPGA reloaded it (status `0x6020`, user code
@@ -1023,7 +1026,7 @@ An older image (`3fc16700…06ef`, user code `0xE7A9`, flashed and verified on
 2026-11-08) and the one before it (`a249064f…9ef9`, user code `0x3354`)
 reject SKIP with fault 6 but accept the depth-DISCARD flag (bit 2); the image
 before those (`55ebdfbd…d170`, user code `0x33E2`) rejects DISCARD too.
-Pair this published image with the 0.2 draw SDK and firmware.
+Pair the repository image with the 0.3 draw SDK and firmware.
 The [programming-file check](../docs/hardware/tang20k-bitstream-check.json)
 verifies device ID, declared frame count and frame CRCs against that hash. The
 [functional report](../docs/hardware/tang20k-functional.json) separately scopes
@@ -1035,7 +1038,7 @@ coverage, resource residency and completion
 ordering are unchanged; drivers continue to honor readiness and fences and
 do not insert delays based on this private setup latency. Both prepared
 triangles and kind-4 triangles use it after their record preparation.
-The published image and release reports above retain the previous scheduler.
+The repository image and its reports include this scheduler.
 For short-record RTL the host compiler sends the exact 2D record prefix
 through the existing encoded upload. With a 25.2 MHz logical host the
 148-rectangle UI sends 12,386 instead of 15,503 bytes and reaches its fence

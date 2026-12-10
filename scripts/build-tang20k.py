@@ -140,6 +140,15 @@ def main():
     sdc.write_text("create_clock -name clk27 -period 37.037 [get_ports {clk27}]\n"
                    "create_clock -name gpu_hclk -period 39.683 [get_ports {gpu_hclk}]\n"
                    "set_clock_groups -asynchronous -group [get_clocks {gpu_hclk}]\n"
+                   # The RP2350 changes data and strobes after a falling HCLK
+                   # edge and samples RVALID/data at the next falling edge;
+                   # the FPGA captures on the rising edge. Constrain both
+                   # half-cycle pad paths (4 ns board/PIO allowance each), so
+                   # placement cannot silently break the host bus.
+                   "set_input_delay -clock gpu_hclk -clock_fall -max 4.0 "
+                   "[get_ports {gpu_d[*] gpu_ale_n gpu_wr_n gpu_rd_n}]\n"
+                   "set_output_delay -clock gpu_hclk -clock_fall -max 4.0 "
+                   "[get_ports {gpu_d[*] gpu_rvalid gpu_wready}]\n"
                    # The core PLL (27/6*13 MHz) is unrelated to the video PLL.
                    # Gowin cannot name its derived clock in SDC, so declare it.
                    # Its only crossings are the Gray-coded pixel count and the

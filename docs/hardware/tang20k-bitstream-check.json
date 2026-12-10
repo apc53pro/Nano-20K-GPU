@@ -1,6 +1,6 @@
 {
   "schema": "N20K-BITSTREAM-READCHECK-1",
-  "bitstream_sha256": "39fc7dd67bec606d59837a5c23e6240df5203548889db74bc1dd1098ff131730",
+  "bitstream_sha256": "9d7f27140526d57bdccf491116fda53bd936ffe4b2b0e32cee6046618e167c47",
   "device_id": "0x0000081b",
   "frame_crcs_verified": true,
   "bitmap_rows": 2110,

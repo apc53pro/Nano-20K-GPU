@@ -50,55 +50,43 @@ build produces deterministic images and raw color/depth dumps.
 ## Tang Nano 20K programming image
 
 The hardware-3921 target is `rtl/board/tang20k_top.sv`, with exact QN88
-constraints, SDRAM pads and the physical host bus. It runs a **50.4 MHz GPU
-core/SDRAM clock**, with **25.2 MHz HDMI pixels and 126 MHz DDR serialization**;
-the GPU's rendered output drives HDMI. The MPC-2350 firmware's terminal ran on
-an earlier image (user-reported, 2026-11-07). Burst tile LOAD/STORE,
-empty-tile skipping, depth DISCARD, a pipelined SDRAM controller, a word-wide
-display FIFO and the SKIP pass flag came first; the user measured
-`demo_3d_engine6` on that image with the RP2350 at a stable 60 fps (blocking
-presentation). The next image added **GPU triangle setup** for 64-byte
-kind-4 vertex triangles (feature bit 8): the GPU orients, culls, computes the
-edges and depth plane, and rejects uncovered tiles, so the CPU sends only
-projected vertices. The next added **early SDRAM command release**
-and overlapped tile stores, which make simulated 3D passes 7–17% faster and
-clear-dominated passes up to 30% faster, with no packet change. The current
-image adds **row exit**, which halves the empty samples walked around
-triangles, and **overlapped PRESENT**, which lets the next frame's uploads run
-while the swap waits for vertical blank.
+constraints, SDRAM pads and the physical host bus. It runs a **58.5 MHz GPU
+core/SDRAM clock** from its own PLL, with **25.2 MHz HDMI pixels and 126 MHz
+DDR serialization**; the GPU's rendered output drives HDMI. Earlier images
+added, in order: burst tile LOAD/STORE, empty-tile skipping, depth DISCARD, a
+pipelined SDRAM controller and the SKIP pass flag (the user measured
+`demo_3d_engine6` at a stable 60 fps); **GPU triangle setup** for 64-byte
+kind-4 vertex triangles (feature bit 8); **early SDRAM command release** with
+overlapped tile stores; and **row exit** with **overlapped PRESENT**. The
+current RTL adds protocol 0.3 short 2D records, paired RGB565 tile transfers,
+two tile attachment sets, a 128-line texture cache, faster kind-4 and
+prepared-triangle setup, host-clipped COPY and the 58.5 MHz core clock.
 
-The retained image was built with **Gowin EDA V1.9.8.11**. The
-open-source flow's image failed the host address latch on the board, and
+The repository image is the image the board runs. It was built with **Gowin
+EDA V1.9.8.11** at placement option 1 and routing option 2 (`make tang20k`).
+The open-source flow's image failed the host address latch on the board, and
 `AGENTS.md` records this exception and the gate it cannot meet. The signed
-V1.9.11.03 is also installed; on the 2026-11-13 RTL it reached a slower core
-clock (56.45 against 60.36 MHz), and the user keeps the faster one. The
-[board report](docs/hardware/tang20k-board.json) verifies every
-package pin and meets every required clock: the core reaches 60.36 MHz Fmax
-against 50.4 MHz (placement option 0, routing option 2). The only
-negative-slack paths are listed reset-release paths. The build used
-uncommitted host-pad timing constraints in `scripts/build-tang20k.py`; the
-report records both script hashes.
+V1.9.11.03 is also installed; on the current RTL its best route reached
+58.533 MHz against 58.749 MHz, and the user keeps the faster one. The
+[board report](docs/hardware/tang20k-board.json) verifies every package pin
+and meets every required clock: the core reaches an estimated 58.749 MHz
+against 58.5 MHz, the host pads 33.759 MHz and the pixel clock 75.240 MHz
+against 25.2 MHz. The only negative-slack paths are six listed reset-release
+paths. The host-pad timing constraints the build used are committed in
+`scripts/build-tang20k.py`, and every build input the report records matches
+the committed sources. The image places **19,620/20,736 logic (Gowin count,
+95%)**, **9,331 registers**, **42/46 BSRAM** and 63% DSP, so little logic is
+left for new features. The [GPU documentation](GPU_DOCUMENTATION/) describes
+the local builds, measurements and earlier images.
 
-The current RTL loads and stores paired RGB565 pixels and uses three
-native RAM banks for a full tile of color and depth. In the Verilated
-board-core benchmark, the continuous suite uses 4.50% fewer clocks than
-the divider-prefix revision. Both Gowin builds meet the board clock
-gates. `make tang20k` selects V1.9.8.11, which reaches an estimated
-57.626 MHz core Fmax at the 50.4 MHz operating clock. The two guides
-describe the local builds, measurements and earlier published image.
-[GPU documentation](GPU_DOCUMENTATION/)
-The retained image uses **19,841/20,736 logic (Gowin count, 96%)**, **7,496 registers**,
-**46/46 BSRAM** and 63% DSP, so little logic is left for new features.
-
-The matching image is **7,264,137 bytes**, SHA-256
-`39fc7dd67bec606d59837a5c23e6240df5203548889db74bc1dd1098ff131730`. On
-2026-11-13 it was written to the Tang's SPI flash with `make tang20k-flash`
-and the signed standalone Gowin Programmer V1.9.12.04; the FPGA reloaded it
-(status `0x6020`, user code `0x04A2`). It has not yet been tested with the
-RP2350. The previous image (`ecc7030b…608c`, user
-code `0x16D1`) ran `demo_3d_engine9` at about 30 fps in its starting view and
-15 fps in a close-up with the RP2350 (user-reported, 2026-11-12).
-Its [structural file check](docs/hardware/tang20k-bitstream-check.json) and
+The image is **7,264,137 bytes**, SHA-256
+`9d7f27140526d57bdccf491116fda53bd936ffe4b2b0e32cee6046618e167c47`. On
+2026-12-06 it was written to the Tang's SPI flash with the signed standalone
+Gowin Programmer V1.9.12.04 and verified; the FPGA reloaded it (status
+`0x6020`, user code `0x522F`), and with the RP2350 the user reported that it
+works correctly. It needs the 0.3 firmware and draw SDK. The 50.4 MHz image
+`2bb16f28…aee57f` is the fallback. Its
+[structural file check](docs/hardware/tang20k-bitstream-check.json) and
 [functional evidence](docs/hardware/tang20k-functional.json) accompany the
 board report. External electrical margins remain unqualified.
 

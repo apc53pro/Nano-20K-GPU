@@ -4,9 +4,10 @@ This is the architecture guide for the **current SystemVerilog GPU** in this
 repository. Read [GPU_CONTROL.md](GPU_CONTROL.md) for the CPU-facing bus,
 registers, binary commands, data structures and generic host-code examples.
 
-The current RTL uses **`N20K-SYS-0.3`**, a provisional wire ABI. The earlier
-published programming image uses version 0.2. See the control guide for
-packet and record versions and the required host migration.
+The current RTL and the repository programming image use
+**`N20K-SYS-0.3`**, a provisional wire ABI. Repository images up to
+`39fc7dd6` used version 0.2. See the control guide for packet and record
+versions and the required host migration.
 
 **Current status:** rendering and CPU control execute functional RTL under
 Verilator, with an independent software reference renderer (SRR) checking the
@@ -31,17 +32,18 @@ display FIFO and tile clearing during stores; the user reported
 image after it added **GPU triangle setup** for kind-4 vertex triangles
 (section 6). The image after that added **early SDRAM command release** and
 overlapped tile stores (section 9); the user measured it with
-`demo_3d_engine9` (section 13). The published image adds **row exit**
+`demo_3d_engine9` (section 13). The image after that added **row exit**
 (section 6), **overlapped PRESENT** (section 10) and five timing fixes
-(section 12). It is built with Gowin EDA V1.9.8.11, which reached a faster
-clock than the signed V1.9.11.03 on these sources; `AGENTS.md` records that
-choice and the gate this flow cannot meet. Its build verifies every package
-pin and meets every required clock, with the core at 60.36 MHz Fmax. It uses
-**19,841/20,736 logic (Gowin count, 96%)**, **7,496 registers**, **46/46
-BSRAM**, 63% DSP and one PLL. Little logic is left for new features.
-Section 12 notes one uncommitted build-script input. The current image was
-written to the board on 2026-11-13; it has not yet been tested with the
-RP2350.
+(section 12). The repository programming image is now the board's working
+58.5 MHz image `9d7f2714…167c47`, built from the current sources (section 12).
+It is built with Gowin EDA V1.9.8.11, which reached a faster clock than the
+signed V1.9.11.03 on these sources; `AGENTS.md` records that choice and the
+gate this flow cannot meet. Its build verifies every package pin and meets
+every required clock, with the core at 58.749 MHz Fmax against 58.5 MHz. It
+places **19,620/20,736 logic (Gowin count, 95%)**, **9,331 registers**,
+**42/46 BSRAM**, 63% DSP and both PLLs. Little logic is left for new
+features. The build's host-pad timing constraints are committed in
+`scripts/build-tang20k.py`.
 
 The current RTL transfers two RGB565 pixels per accepted SDRAM word and
 clears two tile pixels per core clock (section 5). Aligned rectangle
@@ -51,7 +53,7 @@ word (section 8). Prepared-triangle offsets advance by up to four pixels
 per core clock while preserving exact plane values (section 6). Triangle
 edge initialization takes nine clocks instead of 24, and kind-4 depth setup
 uses one exact radix-four divider for both gradients (section 6). The
-published programming image and its reports describe the earlier RTL.
+repository programming image and its reports are built from this RTL.
 Sections 12 and 13 give the current build evidence at the 58.5 MHz
 operating clock and performance evidence measured at the earlier 50.4 MHz.
 
@@ -89,10 +91,10 @@ The target board is the **Sipeed Tang Nano 20K**, fitted with the Gowin
 **`GW2AR-LV18QN88C8/I7`**. The open-source implementation tools select the
 **`GW2A-18C`** device database and that exact package/part. On the received
 board, the open-flow GPU image's host address latch failed while the same RTL
-built by the vendor Gowin EDA worked (section 14). The published image
+built by the vendor Gowin EDA worked (section 14). The repository image
 uses Gowin EDA V1.9.8.11 Education under the exception in `AGENTS.md`.
 Its 2026-11-13 addendum selects the installed version with the fastest
-qualifying route. The current RTL selects V1.9.8.11 again (section 12).
+qualifying route; on the current RTL that is V1.9.8.11 again (section 12).
 
 | Physical resource | Device limit |
 | --- | ---: |
@@ -1432,12 +1434,16 @@ size (5,565 and 5,469 LUTs). The rise is therefore Gowin's mapping of the
 changed netlist, not hardware added by the fixes. V1.9.11.03 counts
 the same sources at 19,158. Either way, little logic is left for new features.
 
-### Retained programming-image implementation (2026-11-13)
+### Earlier repository image `39fc7dd6` (2026-11-13, historical)
 
-The [published-image complete-board report](../docs/hardware/tang20k-board.json) is
+This image was the repository programming image until 2026-12-10, when the
+board's working 58.5 MHz image replaced it (see "58.5 MHz core on its own
+PLL" below). Its reports remain in the repository history at commit
+`50a13a6`. Its
+[complete-board report](https://github.com/apc53pro/Nano-20K-GPU/blob/50a13a6/docs/hardware/tang20k-board.json) is
 matched to the 50.4 MHz GPU-video profile described above, with one
 exception: it was built with a working-tree `scripts/build-tang20k.py` that
-adds host-pad timing constraints from separate, uncommitted work. The report
+adds host-pad timing constraints from separate work, then uncommitted. The report
 records both script hashes and the difference
 (`uncommitted_build_inputs`). Those constraints add `set_input_delay` and
 `set_output_delay` of 4 ns on the falling host-clock edge for the bus pads.
@@ -1511,9 +1517,9 @@ The image is **7,264,137 bytes**, SHA-256
 and the signed standalone Gowin Programmer V1.9.12.04; the FPGA reloaded it
 from flash with status `0x6020` and user code `0x04A2`. It has not yet been
 tested with the RP2350. The
-[programming-file check](../docs/hardware/tang20k-bitstream-check.json)
+[programming-file check](https://github.com/apc53pro/Nano-20K-GPU/blob/50a13a6/docs/hardware/tang20k-bitstream-check.json)
 verifies device ID, declared frame count and frame CRCs; this is structural
-file validation. The [matching functional evidence](../docs/hardware/tang20k-functional.json)
+file validation. The [matching functional evidence](https://github.com/apc53pro/Nano-20K-GPU/blob/50a13a6/docs/hardware/tang20k-functional.json)
 covers two layers:
 - the board-wrapper testbench (773 clock/pad/bus checks with an isolated core
   model);
@@ -2147,6 +2153,18 @@ FPGA reloaded it with status `0x6020` and user code `0x522F`. With the
 RP2350 the user reported that it works correctly. This is a functional
 report on one board, not a measured timing margin. The 50.4 MHz image
 stays the fallback.
+
+On 2026-12-10 this image became the repository programming image
+`bitstreams/tangnano20k/nano-gpu.fs`. Its builder report is
+[`tang20k-board.json`](../docs/hardware/tang20k-board.json), with the
+[functional report](../docs/hardware/tang20k-functional.json) and the
+[programming-file check](../docs/hardware/tang20k-bitstream-check.json)
+(Apicula: device ID, frame count, 2110×3376 bitmap and frame CRCs). The same
+commit adds the 4 ns host-pad constraints to `scripts/build-tang20k.py`; the
+committed script's SHA-256 (`1c52f8b2…589d`) is the one the report records,
+so all 23 recorded build inputs match the committed sources. The annotated
+[58.5 MHz report](../docs/hardware/tang20k-58mhz-v1908.json) keeps its
+original note that those constraints were then uncommitted.
 
 ## 13. Simulator, reference and performance evidence
 
