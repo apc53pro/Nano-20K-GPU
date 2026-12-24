@@ -166,25 +166,31 @@ module nano_gpu_core #(
     wire [15:0] tex_rsp_texel;
     reg tex_flush;
 
-    reg tile_cmd_word_we, tile_cmd_valid, tile_pix_re, tile_pix_write_pair;
+    reg tile_cmd_valid, tile_pix_re, tile_pix_write_pair;
     reg [1:0] tile_pix_we; // {depth, color}
-    reg [6:0] tile_cmd_word_index;
-    reg [31:0] tile_cmd_word_data;
-    reg record_load_valid;
-    reg [6:0] record_load_index;
-    reg [31:0] record_load_data;
-    // Kind-4 vertex-triangle setup (nano_triangle_setup).
-    reg setup_started;
     reg last_reference;
-    reg [4:0] record_followup_words;
-    reg record_length_bad;
-    wire record_is_line=record_load_data[7:0]==8'd2;
-    wire record_is_rect_or_sprite=record_load_data[7:0]==8'd1 || record_load_data[7:0]==8'd3;
-    wire [22:0] record_last_address=record_is_line ? 23'h7fffa8 :
-        (record_is_rect_or_sprite ? 23'h7fffb0 : 23'h7ffec0);
-    wire setup_vertex, setup_done, setup_draw, setup_bad, setup_word_we;
-    wire [6:0] setup_word_index;
-    wire [31:0] setup_word_data;
+    // Compact record reader and triangle setup (nano_record_setup).
+    reg [4:0] record_words;                  // still to request
+    reg record_begin, setup_next;
+    wire [4:0] record_burst=record_words>5'd16 ? 5'd16 : record_words;
+    wire setup_finished, setup_draw, setup_bad, setup_more;
+    wire [1:0] draw_kind, draw_depth_func;
+    wire draw_textured, draw_corner_colors, draw_color_write, draw_depth_test, draw_depth_write, draw_key_enable;
+    wire [23:0] draw_color, draw_constant_depth;
+    wire [15:0] draw_key_color, draw_pitch;
+    wire [20:0] draw_texture_base;
+    wire [3:0] draw_texture_width, draw_texture_height;
+    wire draw_pitch_given;
+    wire [9:0] draw_x0, draw_y0; wire [10:0] draw_x1, draw_y1;
+    wire [4:0] draw_span_x, draw_span_y;
+    wire [9:0] draw_source_x, draw_first_x, draw_second_x;
+    wire [8:0] draw_source_y, draw_first_y, draw_second_y;
+    wire [44:0] draw_edge_a, draw_edge_b;
+    wire draw_edge_we, draw_plane_we;
+    wire [1:0] draw_edge_index, draw_plane_slot;
+    wire [2:0] draw_plane_index;
+    wire [29:0] draw_edge_value;
+    wire [53:0] draw_plane_value;
     wire tile_cmd_ready, tile_busy, tile_done, tile_fault, tile_pix_rvalid;
     reg [9:0] tile_pix_addr, tile_pix_raddr;
     reg [31:0] tile_pix_color;
@@ -223,7 +229,6 @@ module nano_gpu_core #(
     wire [8:0] tile_origin_y = {tile_y_index,5'b0};
     reg [8:0] tile_index;
     reg [8:0] clear_pair_index;
-    reg [6:0] record_word;
     reg [4:0] beat;
     reg [4:0] row;
     // Tile attachment transfers walk rows; each row moves one 16-word
@@ -567,17 +572,6 @@ module nano_gpu_core #(
         mem_w_valid[4]=tex_w_valid; mem_w_data[4*32 +:32]=tex_w_data; mem_w_strb[4*4 +:4]=tex_w_strb;
         mem_r_ready[4]=tex_r_ready;
         payload_req=0; payload_offset=0; response_valid=0; response_data=0;
-        // Native SDRAM output feeds one retained word before the distributed
-        // record/header decoders. The stage accepts and publishes one word per
-        // clock; the final word retires in S_RECORD_DONE before draw launch.
-        tile_cmd_word_we=record_load_valid && (state==S_RECORD_DATA || state==S_RECORD_DONE) &&
-            !abort_pending && !fault_pending && !foreground_quiet && !renderer_reset;
-        tile_cmd_word_index=record_load_index; tile_cmd_word_data=record_load_data;
-        // Kind-4 setup writes the renderer's flat-triangle words itself.
-        if(setup_word_we) begin
-            tile_cmd_word_we=state==S_SETUP && !abort_pending && !fault_pending && !foreground_quiet && !renderer_reset;
-            tile_cmd_word_index=setup_word_index; tile_cmd_word_data=setup_word_data;
-        end
         tile_cmd_valid=0; tile_pix_we=0; tile_pix_write_pair=0; tile_pix_addr={clear_pair_index,1'b0};
         tile_pix_color={clear_color,clear_color}; tile_pix_depth=clear_depth;
         tile_pix_re=0; tile_pix_raddr=store_pixel_address;
@@ -654,8 +648,8 @@ module nano_gpu_core #(
             copy_ram_raddr={5'd0,next_reference_index[3:0]};
         end
         S_RECORD_CMD: begin
-            mem_cmd_valid[2]=1; mem_cmd_addr[46 +:23]=record_address+{14'd0,record_word,2'b0};
-            mem_cmd_words[10 +:5]=record_word==0 ? 5'd16 : record_followup_words;
+            mem_cmd_valid[2]=1; mem_cmd_addr[46 +:23]=record_address;
+            mem_cmd_words[10 +:5]=record_burst;
         end
         S_DESC_DATA,S_ENTRY_DATA: mem_r_ready[2]=1;
         S_RECORD_DATA: mem_r_ready[2]=1;
@@ -750,16 +744,18 @@ module nano_gpu_core #(
 
     wire [31:0] active_reference_pointer=reference_from_buffer ? copy_ram_rdata : mem_r_data[64 +:32];
 
-    // This word stage is always drained by the idle renderer while fetching a
-    // primitive. Recovery cancels its valid bit and suppresses its write port,
-    // so a word accepted on the abort/fault edge cannot leak into a later draw.
+    // One retained word separates the SDRAM service from the record reader.
+    // Recovery cancels its valid bit, so a word accepted on the abort or
+    // fault edge cannot leak into a later draw.
+    reg record_load_valid, record_load_last;
+    reg [31:0] record_load_data;
     wire record_load_accept = state==S_RECORD_DATA && mem_r_valid[2] && mem_r_ready[2] &&
         !reset && !renderer_reset && !abort_pending && !fault_pending && !foreground_quiet;
     always @(posedge clk) begin
         if(reset || renderer_reset) record_load_valid<=0;
         else record_load_valid<=record_load_accept;
         if(record_load_accept) begin
-            record_load_index<=record_word+{2'd0,beat};
+            record_load_last<=mem_r_last[2] && record_words==0;
             record_load_data<=mem_r_data[2*32 +:32];
         end
     end
@@ -783,10 +779,10 @@ module nano_gpu_core #(
             st_state<=ST_IDLE; st_set<=0; st_constant<=0; st_transfer_depth<=0;
             st_xfer_color<=0; st_xfer_depth<=0; st_row<=0; st_beat<=0; st_tile_x<=0; st_tile_y<=0;
             st_clear_valid<=0; st_clear_pair<=0; st_clear_we<=0; st_clear_addr<=0;
-            descriptor_invalid<=0; setup_started<=0; last_reference<=0;
-            record_followup_words<=16; record_length_bad<=0;
+            descriptor_invalid<=0; last_reference<=0;
+            record_words<=0; record_begin<=0; setup_next<=0;
             table_address<=0; list_address<=0; record_address<=0; reference_count<=0; reference_index<=0; references_seen<=0;
-            tile_x_index<=0; tile_y_index<=0; tile_index<=0; clear_pair_index<=0; record_word<=0; beat<=0; row<=0; transfer_depth<=0;
+            tile_x_index<=0; tile_y_index<=0; tile_index<=0; clear_pair_index<=0; beat<=0; row<=0; transfer_depth<=0;
             packed_word<=0; packed_mask<=0; boot_address<=0;
             upload_address<=0; upload_length<=0; upload_cursor<=0; upload_chunk<=0; upload_fill<=0; upload_prefix<=0; upload_words<=0;
             upload_descriptor<=0;
@@ -813,13 +809,7 @@ module nano_gpu_core #(
             st_clear_valid<=st_re && !st_constant && (st_clear_color || st_clear_depth);
             st_clear_addr<=st_raddr; st_clear_we<={st_clear_depth,st_clear_color};
             st_clear_pair<=!st_transfer_depth;
-            // Classify the first registered record word while the rest of
-            // the first burst arrives. Consuming the reference checks alignment
-            // and the first 64 bytes, so only the upper bound remains here.
-            if(record_load_valid && record_load_index==0) begin
-                record_followup_words<=record_is_line ? 5'd6 : (record_is_rect_or_sprite ? 5'd4 : 5'd16);
-                record_length_bad<=record_address>record_last_address;
-            end
+            record_begin<=0; setup_next<=0;
             abort_sync1<=abort_request; abort_sync2<=abort_sync1; abort_previous<=abort_sync2;
             if(abort_arrived) begin
                 abort_pending<=1;
@@ -847,7 +837,9 @@ module nano_gpu_core #(
                 // Validate the full pointer only when it becomes the next
                 // reference. An earlier draw or setup can fault before it.
                 record_address<=active_reference_pointer[22:0];
-                if(!valid_heap(active_reference_pointer,33'd64,1)) raise_fault(3);
+                record_words<=active_reference_pointer[28:24]; record_begin<=1;
+                if(!valid_heap({9'd0,active_reference_pointer[22:0]},{26'd0,active_reference_pointer[28:24],2'b0},1) ||
+                   active_reference_pointer[23] || (|active_reference_pointer[31:29]) || active_reference_pointer[28:24]==0) raise_fault(3);
                 last_reference<=next_reference_is_last;
             end
             // Store engine: every attachment streams one SDRAM word per
@@ -1218,30 +1210,24 @@ module nano_gpu_core #(
                     beat<=beat+1;
                     if(mem_r_last[2]) state<=S_REF_DONE;
                 end
-                S_REF_DONE: if(mem_done[2]) begin record_word<=0; state<=S_RECORD_CMD; end
-                S_REF_BUFFER: begin record_word<=0; state<=S_RECORD_CMD; end
-                S_RECORD_CMD: if(mem_cmd_ready[2]) begin beat<=0; state<=S_RECORD_DATA; end
-                S_RECORD_DATA: if(mem_r_valid[2]) begin beat<=beat+1; if(mem_r_last[2]) state<=S_RECORD_DONE; end
-                S_RECORD_DONE: if(mem_done[2]) begin
-                    if(record_word==0 && setup_vertex) begin setup_started<=0; state<=S_SETUP; end
-                    else if(record_word==0 && record_length_bad) raise_fault(3);
-                    else if(record_word==64 || (record_word!=0 && record_followup_words!=16)) state<=S_DRAW_START;
-                    else begin
-                        record_word<=record_word+16; state<=S_RECORD_CMD;
-                    end
+                S_REF_DONE: if(mem_done[2]) state<=S_RECORD_CMD;
+                S_REF_BUFFER: state<=S_RECORD_CMD;
+                S_RECORD_CMD: if(mem_cmd_ready[2]) begin
+                    record_address<=record_address+23'd64; record_words<=record_words-record_burst;
+                    state<=S_RECORD_DATA;
                 end
-                // The last first-burst word retires on the S_RECORD_DONE edge,
-                // so setup starts one clock later, from the complete record.
-                S_SETUP: begin
-                    setup_started<=1;
-                    if(setup_done) begin
-                        if(setup_bad) raise_fault(6);
-                        else if(setup_draw) state<=S_DRAW_START;
-                        else finish_reference();
-                    end
+                S_RECORD_DATA: if(mem_r_valid[2] && mem_r_last[2]) state<=S_RECORD_DONE;
+                S_RECORD_DONE: if(mem_done[2]) state<=record_words!=0 ? S_RECORD_CMD : S_SETUP;
+                S_SETUP: if(setup_finished && !setup_next) begin
+                    if(setup_bad) raise_fault(6);
+                    else if(setup_draw) state<=S_DRAW_START;
+                    else finish_reference();
                 end
                 S_DRAW_START: if(tile_cmd_ready) state<=S_DRAW_WAIT;
-                S_DRAW_WAIT: if(tile_done || !tile_busy) finish_reference();
+                S_DRAW_WAIT: if(tile_done || !tile_busy) begin
+                    if(setup_more) begin setup_next<=1; state<=S_SETUP; end
+                    else finish_reference();
+                end
                 // Hand the finished tile to the store engine once it is free,
                 // and draw the next tile in the other attachment set.
                 S_STORE_CMD: if(!st_busy) begin
@@ -1429,21 +1415,43 @@ module nano_gpu_core #(
         .mem_cmd_valid(tex_cmd_valid),.mem_cmd_ready(mem_cmd_ready[4]),.mem_cmd_write(tex_cmd_write),.mem_cmd_addr(tex_cmd_addr),.mem_cmd_words(tex_cmd_words),
         .mem_w_valid(tex_w_valid),.mem_w_ready(mem_w_ready[4]),.mem_w_data(tex_w_data),.mem_w_strb(tex_w_strb),
         .mem_r_valid(mem_r_valid[4]),.mem_r_ready(tex_r_ready),.mem_r_data(mem_r_data[128 +:32]),.mem_r_last(mem_r_last[4]),.mem_done(mem_done[4]),.mem_error(mem_error[4]));
-    nano_triangle_setup triangle_setup (
-        .clk(clk),.reset(reset||renderer_reset),
-        .capture_we(record_load_valid && state==S_RECORD_DONE || record_load_valid && state==S_RECORD_DATA),
-        .capture_index(record_load_index),.capture_data(record_load_data),
-        .vertex_kind(setup_vertex),.start(state==S_SETUP && !setup_started),
-        .tile_x(tile_origin_x),.tile_y(tile_origin_y),
-        .word_we(setup_word_we),.word_index(setup_word_index),.word_data(setup_word_data),
-        .done(setup_done),.draw(setup_draw),.bad(setup_bad));
+    nano_record_setup record_setup (
+        .clk(clk),.reset(reset||renderer_reset),.begin_record(record_begin),
+        .word_valid(record_load_valid),.word_last(record_load_last),.word_data(record_load_data),
+        .tile_x(tile_x_index),.tile_y(tile_y_index),.next(setup_next),
+        .finished(setup_finished),.draw(setup_draw),.bad(setup_bad),.more(setup_more),
+        .kind(draw_kind),.textured(draw_textured),.corner_colors(draw_corner_colors),
+        .color_write(draw_color_write),.depth_test(draw_depth_test),.depth_write(draw_depth_write),
+        .key_enable(draw_key_enable),.depth_func(draw_depth_func),.color(draw_color),
+        .constant_depth(draw_constant_depth),.key_color(draw_key_color),
+        .texture_base(draw_texture_base),.texture_width(draw_texture_width),.texture_height(draw_texture_height),
+        .texture_pitch(draw_pitch),.pitch_given(draw_pitch_given),.repeat_u(tex_cfg_repeat_u),.repeat_v(tex_cfg_repeat_v),
+        .window_x0(draw_x0),.window_x1(draw_x1),.window_y0(draw_y0),.window_y1(draw_y1),
+        .span_x(draw_span_x),.span_y(draw_span_y),.source_x(draw_source_x),.source_y(draw_source_y),
+        .first_x(draw_first_x),.first_y(draw_first_y),.second_x(draw_second_x),.second_y(draw_second_y),
+        .edge_a(draw_edge_a),.edge_b(draw_edge_b),.edge_we(draw_edge_we),.edge_index(draw_edge_index),.edge_value(draw_edge_value),
+        .plane_we(draw_plane_we),.plane_index(draw_plane_index),.plane_slot(draw_plane_slot),.plane_value(draw_plane_value));
+    // Sizes above 2^10 decode to zero, which the texture unit rejects.
+    assign tex_cfg_base={draw_texture_base,2'b0};
+    assign tex_cfg_width=11'd1<<draw_texture_width;
+    assign tex_cfg_height=11'd1<<draw_texture_height;
+    assign tex_cfg_pitch=draw_pitch_given ? {5'd0,draw_pitch,2'b0} : {11'd0,tex_cfg_width,1'b0};
 `ifndef SYNTHESIS
     always @(posedge clk) if(texture_reset!==renderer_reset&&!reset)
         $fatal(1,"texture reset copy differs");
 `endif
     nano_tile_renderer tile_renderer (
-        .clk(clk),.reset(reset||renderer_reset),.cmd_word_we(tile_cmd_word_we),.cmd_word_index(tile_cmd_word_index),.cmd_word_data(tile_cmd_word_data),
-        .cmd_valid(tile_cmd_valid),.cmd_ready(tile_cmd_ready),.cmd_tile_x(tile_origin_x),.cmd_tile_y(tile_origin_y),
+        .clk(clk),.reset(reset||renderer_reset),
+        .kind(draw_kind),.textured(draw_textured),.corner_colors(draw_corner_colors),
+        .color_write(draw_color_write),.depth_test(draw_depth_test),.depth_write(draw_depth_write),
+        .key_enable(draw_key_enable),.depth_func(draw_depth_func),.constant_color(draw_color),
+        .constant_depth(draw_constant_depth),.key_color(draw_key_color),
+        .window_x0(draw_x0),.window_x1(draw_x1),.window_y0(draw_y0),.window_y1(draw_y1),
+        .span_x(draw_span_x),.span_y(draw_span_y),.point_source_x(draw_source_x),.point_source_y(draw_source_y),
+        .first_x(draw_first_x),.first_y(draw_first_y),.second_x(draw_second_x),.second_y(draw_second_y),
+        .edge_a(draw_edge_a),.edge_b(draw_edge_b),.edge_we(draw_edge_we),.edge_index(draw_edge_index),.edge_value(draw_edge_value),
+        .plane_we(draw_plane_we),.plane_index(draw_plane_index),.plane_slot(draw_plane_slot),.plane_value(draw_plane_value),
+        .cmd_valid(tile_cmd_valid),.cmd_ready(tile_cmd_ready),
         .busy(tile_busy),.done(tile_done),.fault(tile_fault),
         .pix_we(tile_pix_we),.pix_write_pair(tile_pix_write_pair),
         .pix_addr(tile_pix_addr),.pix_color(tile_pix_color),.pix_depth(tile_pix_depth),
@@ -1451,8 +1459,7 @@ module nano_gpu_core #(
         .draw_set(draw_set),.st_re(st_re),.st_raddr(st_raddr),
         .st_we(st_clear_valid ? st_clear_we : 2'b00),.st_addr(st_clear_addr),.st_write_pair(st_clear_pair),
         .st_color({clear_color,clear_color}),.st_depth(clear_depth),.st_rcolor(st_rcolor),.st_rdepth(st_rdepth),
-        .tex_flush(tex_flush),.tex_cfg_valid(tex_cfg_valid),.tex_cfg_ready(tex_cfg_ready),.tex_cfg_base(tex_cfg_base),
-        .tex_cfg_width(tex_cfg_width),.tex_cfg_height(tex_cfg_height),.tex_cfg_pitch(tex_cfg_pitch),.tex_cfg_repeat_u(tex_cfg_repeat_u),.tex_cfg_repeat_v(tex_cfg_repeat_v),
+        .tex_flush(tex_flush),.tex_cfg_valid(tex_cfg_valid),.tex_cfg_ready(tex_cfg_ready),
         .tex_req_valid(tex_req_valid),.tex_req_ready(tex_req_ready),.tex_req_x(tex_req_x),.tex_req_y(tex_req_y),.tex_req_tag(tex_req_tag),
         .tex_rsp_valid(tex_rsp_valid),.tex_rsp_ready(tex_rsp_ready),.tex_rsp_texel(tex_rsp_texel),.tex_rsp_tag(tex_rsp_tag),.tex_fault(tex_fault));
     nano_sdp16 reply_ram (.wclk(clk),.wce(1'b1),.we(reply_ram_we),.waddr(reply_ram_waddr),.wdata(reply_ram_wdata),

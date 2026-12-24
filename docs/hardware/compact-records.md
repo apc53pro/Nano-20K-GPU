@@ -1,0 +1,90 @@
+# Compact draw records (experiment)
+
+Status: experiment on branch `claude/compact-records`. The board image, the
+firmware and the two guides in `GPU_DOCUMENTATION/` still describe the
+320-byte records. This format replaces them outright; no old record kind is
+decoded.
+
+A record is 3 to 25 little-endian 32-bit words. It holds the outline, the
+drawing state and only the values the GPU cannot work out for itself. The GPU
+derives edges, bounds, the top-left rule, the winding, the per-tile window and
+every value at the window's corner.
+
+## Tile reference
+
+| Bits | Meaning |
+|---|---|
+| 22:0 | record byte address in the heap, 4-byte aligned |
+| 23 | 0 |
+| 28:24 | record length in words, 3 to 25 |
+| 31:29 | 0 |
+
+## Record
+
+Words appear in this order; bracketed groups are present when the header says
+so.
+
+1. **Header.** 23:0 color (RGB888, red in the low byte), 25:24 kind
+   (0 triangle, 1 rectangle, 2 line, 3 sprite), 26 second triangle, 27
+   textured, 28 key/pitch word, 29 scissor, 30 corner colors, 31 depth words.
+2. **[Scissor]**, two words: `x0 | y0 << 16`, then `x1 | y1 << 16`, in whole
+   pixels, end exclusive. Without it, the outline and the screen are the
+   only limits.
+3. **[Texture]**: 20:0 base address / 4, 24:21 log2 width, 28:25 log2 height,
+   29 repeat U, 30 repeat V, 31 zero.
+4. **[Key/pitch]**: 15:0 color key, 31:16 pitch / 4. Without this word the
+   pitch is twice the width.
+5. **Points**: 13:0 x, 29:16 y, unsigned, 1/16 pixel, at most 16375. The four
+   spare bits (15:14 and 31:30) carry state in the first two points and are
+   zero in the others:
+   - first point: 14 color write, 15 depth test, 30 depth write, 31 key
+     enable;
+   - second point: 15:14 depth function (0 less, 1 less or equal, 2 always),
+     30 cull, 31 zero.
+6. **[Depth]**
+   - textured triangles: one plane (below), whose value is unsigned D24.8;
+   - other triangles: one unsigned D24.8 depth per corner;
+   - rectangles, lines, sprites: one D24.8 constant, of which bits 31:8 count.
+7. **[Corner colors]**: one RGB888 word per corner, triangles only.
+8. **Texture planes**, textured triangles only: `q`, `u`, `v`.
+
+A **plane** is three words: the value at the third corner, the change per
+pixel in x and the change per pixel in y. Apart from a depth value, each word
+is a scaled integer: 31:4 signed mantissa `m`, 3:0 shift `k`, meaning
+`m * 16 * 2^k`. A shift above 11 reads as zero.
+
+Points by kind:
+
+| Kind | Points |
+|---|---|
+| triangle | corners 0, 1, 2 |
+| two triangles | corners 0 to 3 of a strip: (0,1,2) and (1,2,3) share every plane |
+| rectangle | first corner, end corner (exclusive): pixel edges are `16 * x` |
+| line | both end pixels at their centers: `16 * x + 8` |
+| sprite | source position `16 * u`, first corner, end corner |
+
+A triangle whose signed area is negative is culled when requested; the second
+triangle of a strip has the opposite winding and is judged accordingly.
+
+## Arithmetic
+
+With `S = 16 * pixel + 8 - corner2` per axis, a plane's value at a pixel is
+`value + floor((gx * Sx + gy * Sy + 8) / 16)`.
+
+Gradients from corner values (untextured depth and corner colors) use the rule
+of `reference/src/setup.cpp`: `sign * min(floor(|N| * 4096 / |area| + 1/2),
+2^42 - 1)`. A corner color `c` enters as the depth-like value `c << 8`.
+
+Stepping wraps: depth keeps 42 bits, each color 28, `q` 40 and `u`, `v` 45. A
+covered pixel lies inside the triangle, so its value lies between the corner
+values and is exact; only values outside the triangle can wrap. A plane that
+does not match its own corners gives wrong values or, for a bad `q`, `u` or `v`, the existing texture fault; never an
+out-of-range memory access.
+
+## Differences from the 320-byte records
+
+- "Texture without modulation" is a white color.
+- Texture sizes are powers of two, as before, but now by construction.
+- A sprite whose source runs past its texture is clamped by the texture unit
+  instead of faulting.
+- Rectangle edges may be fractional; they follow the pixel-center rule.

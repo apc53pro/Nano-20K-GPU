@@ -1,14 +1,14 @@
 // Ordered 64-context textured path. Every retained payload is stored through
 // three native RAM ports. Ready/rejection bits and small handoff
 // registers are explicit RTL state; there is no parallel array readback path.
-module nano_fragment_pipeline #(parameter COORD_BITS = 32) (
+module nano_fragment_pipeline #(parameter COORD_BITS = 32, parameter PLANE_BITS = 64) (
     input wire clk, input wire reset,
     input wire color_write, input wire depth_test, input wire depth_write,
     input wire [1:0] depth_func, input wire key_enable, input wire [15:0] key_color,
     input wire in_valid, output wire in_ready,
     input wire [9:0] in_address, input wire [23:0] in_depth,
     input wire [23:0] in_factor,
-    input wire signed [63:0] in_u,in_v,in_q,
+    input wire signed [PLANE_BITS-1:0] in_u,in_v,in_q,
     input wire in_sprite, input wire signed [31:0] in_source_x,in_source_y,
     input wire [23:0] stored_depth,
     output wire busy, output reg fault,
@@ -32,7 +32,7 @@ module nano_fragment_pipeline #(parameter COORD_BITS = 32) (
     reg depth_valid,depth_sprite;
     reg [5:0] depth_slot;
     reg [23:0] depth_value;
-    reg signed [63:0] depth_u,depth_v,depth_q;
+    reg signed [PLANE_BITS-1:0] depth_u,depth_v,depth_q;
     reg signed [COORD_BITS-1:0] depth_x,depth_y;
     reg coordinate_read,coordinate_valid;
     reg [5:0] coordinate_read_slot,coordinate_slot;
@@ -83,7 +83,7 @@ module nano_fragment_pipeline #(parameter COORD_BITS = 32) (
     wire factor_read=uv_coordinate||sprite_coordinate;
     wire [5:0] factor_address=uv_coordinate?uv_tag:depth_slot;
     nano_uv_texture_pipeline perspective(.clk(clk),.reset(reset),.ce(1'b1),
-        .in_valid(uv_input),.in_ready(uv_in_ready),.in_u(depth_u),.in_v(depth_v),.in_q(depth_q),.in_tag(depth_slot),
+        .in_valid(uv_input),.in_ready(uv_in_ready),.in_u(64'(depth_u)),.in_v(64'(depth_v)),.in_q(64'(depth_q)),.in_tag(depth_slot),
         .out_valid(uv_valid),.out_ready(uv_ready),.out_u(uv_u),.out_v(uv_v),.out_tag(uv_tag),
         .out_overflow(uv_overflow),.out_invalid_q(uv_invalid));
     assign tex_req_valid=texture_send;
