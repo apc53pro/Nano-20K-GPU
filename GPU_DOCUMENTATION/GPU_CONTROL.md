@@ -946,8 +946,8 @@ retransmission in this protocol revision.
 ### Programming and first board bring-up
 
 The repository programming image below speaks protocol 0.4 on the same pin
-assignments. The board holds it since 2026-12-24; **no program has been checked
-on it yet**. Pair it with firmware API 1.22
+assignments. The board runs it since 2026-12-24, and the user reported that it
+works 100%. Pair it with firmware API 1.22
 or later, and rebuild every GPU program for NARM GPU interface 2.0; the
 firmware refuses to load older ones. The previous image,
 `9d7f2714…167c47` (protocol 0.3), needs the 0.3 firmware. Switch the image, the
@@ -1010,8 +1010,8 @@ The repository programming image is **7,264,137 bytes**, SHA-256
 `dc4286948ede2e843edcdaba2db8445526d4af02a8a968e693afbf35a8ef5d35`: compact
 records and uploads during a pass (protocol 0.4, 2026-12-24), built with
 V1.9.8.11 at 1/2. **The board runs it** since 2026-12-24 (written with `make
-tang20k-flash`, verified; status `0x6020`, user code `0x7738`), but no program
-has been checked on it yet. The previous repository image (`9d7f2714…167c47`,
+tang20k-flash`, verified; status `0x6020`, user code `0x7738`), and
+the user reported that it works 100% with the 0.4 firmware and programs. The previous repository image (`9d7f2714…167c47`,
 protocol 0.3, from commit `b1ca259`) is the fallback, together with its 0.3
 firmware. The
 one before it (`39fc7dd6…1730`, 50.4 MHz, protocol 0.2) added row exit and

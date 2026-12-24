@@ -65,8 +65,8 @@ COPY and the 58.5 MHz core clock. The current image (protocol 0.4) replaces
 every draw record with a [compact one](docs/hardware/compact-records.md) of 12
 to 100 bytes and **accepts uploads while it draws**.
 
-**The board runs the repository image since 2026-12-24, but no program has been
-checked on it yet.** It was built with **Gowin
+**The board runs the repository image since 2026-12-24, and the user reported
+that it works 100%** with the 0.4 firmware and programs. It was built with **Gowin
 EDA V1.9.8.11** at placement option 1 and routing option 2 (`make tang20k`).
 The open-source flow's image failed the host address latch on the board, and
 `AGENTS.md` records this exception and the gate it cannot meet. The signed

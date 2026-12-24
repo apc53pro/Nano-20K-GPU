@@ -36,8 +36,9 @@ overlapped tile stores (section 9); the user measured it with
 (section 6), **overlapped PRESENT** (section 10) and five timing fixes
 (section 12). The repository programming image is now `dc428694…ef5d35`,
 built from the current sources with compact records and uploads during a pass
-(section 12). It was written to the board and verified on 2026-12-24; **its
-picture has not been checked on the board yet**. It is built with Gowin EDA
+(section 12). It was written to the board and verified on 2026-12-24, and
+**the user reported that it works 100%** with the RP2350 on the 0.4 firmware and
+programs. It is built with Gowin EDA
 V1.9.8.11; `AGENTS.md` records that choice and the gate this flow cannot meet.
 Its build verifies every package pin and meets every required clock, with the
 core at 69.057 MHz Fmax against 58.5 MHz. It places **16,482/20,736 logic
@@ -2106,8 +2107,9 @@ The image (SHA-256 `dc428694…ef5d35`) is the repository programming image
 build inputs its board report records match the committed sources. On
 2026-12-24 it was written to the board's SPI flash with `make tang20k-flash`,
 verified, and the FPGA reloaded it with status `0x6020` and user code `0x7738`.
-No program has been checked on it yet, and SDRAM read timing on the board has
-depended on placement before. The previous repository image and its reports are
+With the ported firmware and programs, the user reported that it works 100%;
+frame rates on the board have not been recorded. SDRAM read timing has depended
+on placement before, so another build needs its own board check. The previous repository image and its reports are
 at commit `b1ca259`.
 
 ## 13. Simulator, reference and performance evidence
