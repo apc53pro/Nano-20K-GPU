@@ -946,10 +946,11 @@ retransmission in this protocol revision.
 ### Programming and first board bring-up
 
 The repository programming image below speaks protocol 0.4 on the same pin
-assignments. **It has not run on a board yet.** Pair it with firmware API 1.22
+assignments. The board holds it since 2026-12-24; **no program has been checked
+on it yet**. Pair it with firmware API 1.22
 or later, and rebuild every GPU program for NARM GPU interface 2.0; the
-firmware refuses to load older ones. The board itself still holds the 0.3
-image `9d7f2714…167c47`, which needs the 0.3 firmware. Switch the image, the
+firmware refuses to load older ones. The previous image,
+`9d7f2714…167c47` (protocol 0.3), needs the 0.3 firmware. Switch the image, the
 firmware and the programs together.
 
 Use the full-board image `bitstreams/tangnano20k/nano-gpu.fs` and its matching
@@ -1002,16 +1003,17 @@ The same day the 50.4 MHz image replaced it (verified; status `0x6020`,
 user code `0x8B03`); it draws text correctly and fixes the wide edges.
 Later on 2026-12-06 the corrected 58.5 MHz build (`9d7f2714…167c47`,
 V1.9.8.11 at 1/2) replaced it (verified; status `0x6020`, user code
-`0x522F`), and the user reported that it works correctly. **The board runs
-the corrected 58.5 MHz image**, which reports 58,500,000 core Hz in
-capability offset 24. The 50.4 MHz image is the fallback.
+`0x522F`), and the user reported that it works correctly. It reports 58,500,000 core
+Hz in capability offset 24.
 
 The repository programming image is **7,264,137 bytes**, SHA-256
 `dc4286948ede2e843edcdaba2db8445526d4af02a8a968e693afbf35a8ef5d35`: compact
-records and uploads during a pass (protocol 0.4, 2026-12-24), built and
-simulated but **never flashed or tested on the board**. The previous
-repository image (`9d7f2714…167c47`, protocol 0.3, from commit `b1ca259`) is
-the one the board runs and the fallback, together with its 0.3 firmware. The
+records and uploads during a pass (protocol 0.4, 2026-12-24), built with
+V1.9.8.11 at 1/2. **The board runs it** since 2026-12-24 (written with `make
+tang20k-flash`, verified; status `0x6020`, user code `0x7738`), but no program
+has been checked on it yet. The previous repository image (`9d7f2714…167c47`,
+protocol 0.3, from commit `b1ca259`) is the fallback, together with its 0.3
+firmware. The
 one before it (`39fc7dd6…1730`, 50.4 MHz, protocol 0.2) added row exit and
 overlapped PRESENT, with no packet or capability change. Firmware that sends
 `PRESENT` and then uploads before reading the reply overlaps them with the

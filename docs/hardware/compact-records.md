@@ -120,7 +120,8 @@ it checks results, not the overlap. The RTL harness (`overlap_test` in
 ## Measured (2026-12-24)
 
 Complete `tang20k_top`, Gowin V1.9.8.11, 58.5 MHz core, current board pins and
-timing constraints. Nothing has run on the board.
+timing constraints. The image was written to
+the board on 2026-12-24; its picture has not been checked there yet.
 
 | Build | Logic cells | BSRAM | Core clock reached |
 |---|---|---|---|

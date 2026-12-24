@@ -65,7 +65,8 @@ COPY and the 58.5 MHz core clock. The current image (protocol 0.4) replaces
 every draw record with a [compact one](docs/hardware/compact-records.md) of 12
 to 100 bytes and **accepts uploads while it draws**.
 
-**The repository image has not run on a board yet.** It was built with **Gowin
+**The board runs the repository image since 2026-12-24, but no program has been
+checked on it yet.** It was built with **Gowin
 EDA V1.9.8.11** at placement option 1 and routing option 2 (`make tang20k`).
 The open-source flow's image failed the host address latch on the board, and
 `AGENTS.md` records this exception and the gate it cannot meet. The signed
@@ -83,9 +84,9 @@ the local builds, measurements and earlier images.
 
 The image is **7,264,137 bytes**, SHA-256
 `dc4286948ede2e843edcdaba2db8445526d4af02a8a968e693afbf35a8ef5d35`. It needs
-firmware API 1.22, its draw SDK and rebuilt GPU programs. The board still runs
-the previous image, `9d7f2714…167c47` (protocol 0.3, in commit `b1ca259`),
-which works with the 0.3 firmware and is the fallback. The new image's
+firmware API 1.22, its draw SDK and rebuilt GPU programs. The previous
+image, `9d7f2714…167c47` (protocol 0.3, in commit `b1ca259`), works with the
+0.3 firmware and is the fallback. The new image's
 [structural file check](docs/hardware/tang20k-bitstream-check.json) and
 [functional evidence](docs/hardware/tang20k-functional.json) accompany the
 board report. External electrical margins remain unqualified.

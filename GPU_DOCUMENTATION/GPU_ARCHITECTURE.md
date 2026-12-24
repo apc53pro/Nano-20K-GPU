@@ -24,8 +24,7 @@ since 2026-12-04; 50.4 MHz before) with **25.2 MHz
 pixels** and 126 MHz DDR serialization. The first 58.5 MHz image failed on
 the board (every SDRAM read one word late; section 12). The corrected
 58.5 MHz image `9d7f2714…167c47` (protocol 0.3) was written to the board on
-2026-12-06, and the user reported that it works correctly with the RP2350; the
-board still runs it. The GPU's rendered output drives HDMI;
+2026-12-06, and the user reported that it works correctly with the RP2350. The GPU's rendered output drives HDMI;
 the user reported the terminal running on an earlier image. The previous
 image added the SKIP load flag to the pipelined SDRAM controller, word-wide
 display FIFO and tile clearing during stores; the user reported
@@ -37,7 +36,8 @@ overlapped tile stores (section 9); the user measured it with
 (section 6), **overlapped PRESENT** (section 10) and five timing fixes
 (section 12). The repository programming image is now `dc428694…ef5d35`,
 built from the current sources with compact records and uploads during a pass
-(section 12). **It has not run on a board.** It is built with Gowin EDA
+(section 12). It was written to the board and verified on 2026-12-24; **its
+picture has not been checked on the board yet**. It is built with Gowin EDA
 V1.9.8.11; `AGENTS.md` records that choice and the gate this flow cannot meet.
 Its build verifies every package pin and meets every required clock, with the
 core at 69.057 MHz Fmax against 58.5 MHz. It places **16,482/20,736 logic
@@ -2103,8 +2103,10 @@ The image (SHA-256 `dc428694…ef5d35`) is the repository programming image
 `bitstreams/tangnano20k/nano-gpu.fs`, with its
 [functional report](../docs/hardware/tang20k-functional.json) and
 [programming-file check](../docs/hardware/tang20k-bitstream-check.json). All 23
-build inputs its board report records match the committed sources. It has been
-simulated only: it was never flashed, and SDRAM read timing on the board has
+build inputs its board report records match the committed sources. On
+2026-12-24 it was written to the board's SPI flash with `make tang20k-flash`,
+verified, and the FPGA reloaded it with status `0x6020` and user code `0x7738`.
+No program has been checked on it yet, and SDRAM read timing on the board has
 depended on placement before. The previous repository image and its reports are
 at commit `b1ca259`.
 
