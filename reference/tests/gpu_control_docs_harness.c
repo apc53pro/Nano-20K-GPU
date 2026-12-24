@@ -52,7 +52,7 @@ static void mock_reply(Mock *m, uint16_t opcode, uint32_t sequence,
     m->response_count = 28 + extra;
     m->response_cursor = 0;
     gpu_put32(m->response, UINT32_C(0x5550474e));
-    m->response[5] = 3;
+    m->response[5] = 4;
     gpu_put16(m->response + 6, (uint16_t)(opcode | UINT16_C(0x8000)));
     gpu_put32(m->response + 8, 12 + extra);
     gpu_put32(m->response + 12, sequence);
@@ -66,7 +66,7 @@ static int packet_tests(void) {
     uint32_t sequence, offset, index;
     uint8_t data[2052], expected[GPU_MAX_PAYLOAD];
     const uint8_t payload[4] = {1, 0x23, 0x45, 0x67};
-    const uint8_t golden[20] = {'N', 'G', 'P', 'U', 0, 3, 3, 0, 4, 0, 0, 0,
+    const uint8_t golden[20] = {'N', 'G', 'P', 'U', 0, 4, 3, 0, 4, 0, 0, 0,
                                0x78, 0x56, 0x34, 0x12, 1, 0x23, 0x45, 0x67};
     mock_reset(&m);
     gpu_init(&g, mock_transport(&m));
@@ -133,6 +133,12 @@ static int packet_tests(void) {
         memcpy(expected + 8, coded, sizeof(coded));
         CHECK(gpu_docs_packet_matches(m.written, m.written_count, GPU_WRITE_HEAP, 1,
                                       expected, 8u + sizeof(coded)));
+        /* The during-pass promise is one bit of the length word. */
+        mock_reset(&m); gpu_init(&g, mock_transport(&m));
+        CHECK(gpu_upload_marked(&g, GPU_TEXTURE_ADDR + 1, mixed, sizeof(mixed), GPU_UPLOAD_DURING_PASS));
+        gpu_put32(expected + 4, sizeof(mixed) | UINT32_C(0x80000000));
+        CHECK(gpu_docs_packet_matches(m.written, m.written_count, GPU_WRITE_HEAP, 1,
+                                      expected, 8u + sizeof(coded)));
     }
     return 1;
 }
@@ -196,6 +202,9 @@ static int invalid_input_tests(void) {
     Gpu g;
     GpuReply reply;
     uint8_t bytes[320] = {0}, caps[64], status[64];
+    GpuRecord record = {{0}, 0};
+    const int32_t outside[3] = {0, 16376, 0}, inside[3] = {0, 0, 16};
+    const uint32_t depths[3] = {0, 0, 0};
     uint32_t sequence;
     GpuBounds bounds = {0, 0, 4, 4};
     mock_reset(&m);
@@ -219,17 +228,18 @@ static int invalid_input_tests(void) {
     CHECK(!gpu_read_memory(&g, GPU_MEMORY_BYTES - 1, 2, 1, bytes));
     CHECK(!gpu_read_memory(&g, 0, 4, 1, NULL));
     CHECK(!gpu_present(&g, 2, 1));
-    CHECK(!gpu_submit_one(&g, 2, 0, bytes, bounds));
-    CHECK(!gpu_patch_bounds(&g, GPU_RECORD_ADDR + 1, bounds));
-    CHECK(!gpu_patch_bounds(&g, GPU_MEMORY_BYTES - 4, bounds));
+    CHECK(!gpu_submit_one(&g, 2, 0, &record, bounds));
+    CHECK(!gpu_submit_one(&g, 0, 0, &record, bounds)); /* No words yet. */
+    CHECK(!gpu_make_triangle(&record, outside, inside, depths, 0, false, &bounds));
+    CHECK(!gpu_make_triangle(&record, inside, outside, depths, 0, false, &bounds));
     CHECK(!gpu_query(&g, GPU_FENCE, caps));
     CHECK(!gpu_reply(&g, GPU_FENCE, 1, 1, GPU_MAX_REPLY_PAYLOAD, &reply));
-    CHECK(!gpu_make_sprite(bytes, bounds, 0, 0, GPU_TEXTURE_ADDR, 3, 4, 8, false, 0));
-    CHECK(!gpu_make_sprite(bytes, bounds, -1, 0, GPU_TEXTURE_ADDR, 4, 4, 8, false, 0));
-    CHECK(!gpu_make_sprite(bytes, bounds, 1, 0, GPU_TEXTURE_ADDR, 4, 4, 8, false, 0));
-    CHECK(!gpu_make_sprite(bytes, bounds, 0, 0, GPU_TEXTURE_ADDR + 1, 4, 4, 8, false, 0));
-    CHECK(!gpu_make_sprite(bytes, bounds, 0, 0, GPU_TEXTURE_ADDR, 4, 4, 6, false, 0));
-    CHECK(!gpu_make_sprite(bytes, bounds, 0, 0, GPU_MEMORY_BYTES - 4, 4, 4, 8, false, 0));
+    CHECK(!gpu_make_sprite(&record, bounds, 0, 0, GPU_TEXTURE_ADDR, 3, 4, 8, false, 0));
+    CHECK(!gpu_make_sprite(&record, bounds, -1, 0, GPU_TEXTURE_ADDR, 4, 4, 8, false, 0));
+    CHECK(!gpu_make_sprite(&record, bounds, 1, 0, GPU_TEXTURE_ADDR, 4, 4, 8, false, 0));
+    CHECK(!gpu_make_sprite(&record, bounds, 0, 0, GPU_TEXTURE_ADDR + 1, 4, 4, 8, false, 0));
+    CHECK(!gpu_make_sprite(&record, bounds, 0, 0, GPU_TEXTURE_ADDR, 4, 4, 6, false, 0));
+    CHECK(!gpu_make_sprite(&record, bounds, 0, 0, GPU_MEMORY_BYTES - 4, 4, 4, 8, false, 0));
     CHECK(m.written_count == 0 && m.response_cursor == 0);
     CHECK(!gpu_start_session(&g, mock_transport(&m), 0, caps, status));
     CHECK(m.register_reads == 0);
@@ -273,12 +283,15 @@ int gpu_docs_model_tests(void *user, bool (*write_byte)(void *, uint8_t),
                          bool (*read_register)(void *, uint8_t, uint8_t *)) {
     GpuTransport transport = {user, write_byte, read_byte, read_register};
     Gpu g;
-    uint8_t caps[64], status[64], record[320], pixels[32], bytes[32], copy[56] = {0};
+    uint8_t caps[64], status[64], pixels[32], bytes[32], copy[56] = {0};
     uint8_t maximum_readback[512];
+    GpuRecord record;
+    const int32_t triangle_x[3] = {0, 256, 0}, triangle_y[3] = {0, 0, 256};
+    const uint32_t triangle_z[3] = {UINT32_C(0x40000000), UINT32_C(0x40000000), UINT32_C(0x40000000)};
     uint32_t target, index, sequence;
     GpuBounds empty = {0, 0, 0, 0};
     GpuBounds rectangle = {30, 30, 35, 35};
-    GpuBounds triangle = {0, 0, 16, 16};
+    GpuBounds triangle;
     GpuBounds sprite = {30, 30, 34, 34};
     GpuBounds moved = {95, 63, 99, 67};
 
@@ -306,8 +319,8 @@ int gpu_docs_model_tests(void *user, bool (*write_byte)(void *, uint8_t),
     CHECK(gpu_snapshot(&g, status) && status[14] == target);
     target ^= 1u;
 
-    gpu_make_rect(record, rectangle, UINT32_C(0x0080ff));
-    CHECK(gpu_submit_one(&g, target, 0, record, rectangle));
+    gpu_make_rect(&record, rectangle, UINT32_C(0x0080ff));
+    CHECK(gpu_submit_one(&g, target, 0, &record, rectangle));
     CHECK(gpu_fence(&g, 102));
     CHECK(read_pixel(&g, target, 29, 30, 0));
     CHECK(read_pixel(&g, target, 30, 30, UINT16_C(0xfc00)));
@@ -318,9 +331,15 @@ int gpu_docs_model_tests(void *user, bool (*write_byte)(void *, uint8_t),
     CHECK(read_bin(&g, 0, true) && read_bin(&g, 1, true));
     CHECK(read_bin(&g, 20, true) && read_bin(&g, 21, true) && read_bin(&g, 2, false));
 
-    gpu_make_example_triangle(record);
-    CHECK(gpu_submit_one(&g, target, 0, record, triangle));
+    CHECK(gpu_make_triangle(&record, triangle_x, triangle_y, triangle_z, UINT32_C(0x2040ff), true, &triangle));
+    CHECK(record.length == 28 && triangle.x0 == 0 && triangle.y0 == 0 && triangle.x1 == 16 && triangle.y1 == 16);
+    CHECK(gpu_submit_one(&g, target, 0, &record, triangle));
+    /* Written while the pass may still be drawing; nothing it reads. */
+    for (index = 0; index < 7; ++index) bytes[index] = (uint8_t)(0x51u + index);
+    CHECK(gpu_upload_marked(&g, GPU_TEXTURE_ADDR + 129, bytes, 7, GPU_UPLOAD_DURING_PASS));
     CHECK(gpu_fence(&g, 104));
+    CHECK(gpu_read_memory(&g, GPU_TEXTURE_ADDR + 129, 7, 906, maximum_readback));
+    CHECK(memcmp(bytes, maximum_readback, 7) == 0);
     CHECK(read_pixel(&g, target, 0, 0, UINT16_C(0xfa04)));
     CHECK(read_pixel(&g, target, 7, 7, UINT16_C(0xfa04)));
     CHECK(read_pixel(&g, target, 8, 8, 0));
@@ -331,8 +350,8 @@ int gpu_docs_model_tests(void *user, bool (*write_byte)(void *, uint8_t),
     for (index = 0; index < 16; ++index)
         gpu_put16(pixels + 2u * index, (index & 1) ? UINT16_C(0x07e0) : UINT16_C(0xf81f));
     CHECK(gpu_upload(&g, GPU_TEXTURE_ADDR, pixels, sizeof(pixels)));
-    CHECK(gpu_make_sprite(record, sprite, 0, 0, GPU_TEXTURE_ADDR, 4, 4, 8, true, UINT16_C(0xf81f)));
-    CHECK(gpu_submit_one(&g, target, UINT16_C(0x001f), record, sprite));
+    CHECK(gpu_make_sprite(&record, sprite, 0, 0, GPU_TEXTURE_ADDR, 4, 4, 8, true, UINT16_C(0xf81f)));
+    CHECK(gpu_submit_one(&g, target, UINT16_C(0x001f), &record, sprite));
     CHECK(gpu_fence(&g, 106));
     CHECK(read_pixel(&g, target, 30, 30, UINT16_C(0x001f)));
     CHECK(read_pixel(&g, target, 31, 30, UINT16_C(0x07e0)));
@@ -340,15 +359,10 @@ int gpu_docs_model_tests(void *user, bool (*write_byte)(void *, uint8_t),
     CHECK(read_pixel(&g, target, 33, 33, UINT16_C(0x07e0)));
     CHECK(read_pixel(&g, target, 34, 33, UINT16_C(0x001f)));
 
-    /* A resident bounds patch is real memory traffic, but moving to other
-       tiles also requires rebuilding the CPU's bins before the next pass. */
-    CHECK(gpu_patch_bounds(&g, GPU_RECORD_ADDR, moved));
-    CHECK(gpu_fence(&g, 108));
-    CHECK(gpu_read_memory(&g, GPU_RECORD_ADDR + 32, 16, 903, bytes));
-    CHECK(gpu_get32(bytes) == 95 && gpu_get32(bytes + 4) == 63 &&
-          gpu_get32(bytes + 8) == 99 && gpu_get32(bytes + 12) == 67);
-    gpu_put_bounds(record + 32, moved);
-    CHECK(gpu_submit_one(&g, target, UINT16_C(0x001f), record, moved));
+    /* A moved sprite is a new record; the texture stays where it is. */
+    CHECK(gpu_make_sprite(&record, moved, 0, 0, GPU_TEXTURE_ADDR, 4, 4, 8, true, UINT16_C(0xf81f)));
+    CHECK(record.length == 24);
+    CHECK(gpu_submit_one(&g, target, UINT16_C(0x001f), &record, moved));
     CHECK(gpu_fence(&g, 110));
     CHECK(read_pixel(&g, target, 31, 30, UINT16_C(0x001f)));
     CHECK(read_pixel(&g, target, 95, 63, UINT16_C(0x001f)));

@@ -12,62 +12,49 @@
 
 namespace nano_gpu::hw {
 
-// Provisional ABI N20K-SYS-0.3, shared by RTL and the current host software.
+// Provisional ABI N20K-SYS-0.4, shared by RTL and the current host software.
 // Every integer is little-endian; every heap structure is four-byte aligned.
 constexpr std::size_t packet_header_bytes = 16;
 constexpr std::size_t maximum_packet_payload = 1024;
 static_assert(maximum_packet_payload == host_max_payload_bytes);
 // Worst case:239 literal words plus60 descriptors =1016 encoded bytes.
 constexpr std::size_t maximum_upload_decoded_bytes = 956;
-constexpr std::size_t primitive_record_bytes = 320;
-constexpr std::size_t rectangle_record_bytes = 80;
-constexpr std::size_t sprite_record_bytes = 80;
-constexpr std::size_t line_record_bytes = 88;
-constexpr std::uint32_t primitive_record_version = 2;
-// Kind 4: a flat triangle whose setup the GPU computes from its vertices.
-constexpr std::size_t vertex_triangle_record_bytes = 64;
+// Draw records are 3 to 25 words; docs/hardware/compact-records.md defines them.
+constexpr unsigned minimum_record_words = 3;
+constexpr unsigned maximum_record_words = 25;
+constexpr std::size_t maximum_record_bytes = 4 * maximum_record_words;
 constexpr std::size_t pass_descriptor_bytes = 32;
 constexpr std::size_t tile_entry_bytes = 8;
 constexpr std::uint32_t pass_descriptor_magic = 0x3153504eu; // "NPS1"
 constexpr std::uint32_t maximum_pass_references = 1u << 20;
 constexpr std::uint32_t maximum_primitive_records = 16384;
 
-// Primitive record offsets:
-//   0 u32: kind[7:0] (Triangle=0,Rect=1,Line=2,Sprite=3), version[15:8]=2,
-//          color-write/depth-test/depth-write/key-enabled bits[19:16].
-//   4 u32: ShadeMode[7:0], DepthFunc[15:8], repeat-U/V bits16/17,
-//          texture-descriptor-present bit18. All other bits are zero.
-//   8 u32: R,G,B in bits0..23; 12 u32: raw RGB565 key in bits0..15.
-//  16 i32[4]: scissor; 32 i32[4]: bounds (zero for a Line).
-//  48 u32[4]: texture base,width,height,pitch; all zero if absent.
-//  64 u32: constant D24 depth (zero for a Triangle).
-//  68/72 i32: Sprite source X/Y, or Line endpoint A X/Y.
-//  76 u32: reserved zero; for a Line, endpoint B is at80/84.
-//  80 i32[6]: Triangle snapped Q4 X/Y pairs (except Line B as above).
-// 104 i32/u32[12]: three {a,b,c,inclusive} edges, inclusive is 0 or1.
-// 152 i64[21]: {seed,step_x,step_y} for z,r,g,b,q,u,v.
-// Prepared triangles occupy 320 bytes, rectangles/sprites 80 and lines 88.
-// Only bytes present in that kind's record exist; present unused fields MUST
-// be zero. The absent triangle edges/planes are not fetched for 2D records.
-//
-// Vertex triangle (kind 4) records are 64 bytes:
-//   0 u32: kind 4, version[15:8]=2, color-write/depth-test/depth-write bits
-//          [18:16], bit 20 culls a negative signed area; others zero.
-//   4 u32: DepthFunc in bits 9:8; others zero.
-//   8 u32: R,G,B in bits 0..23.
-//  12 u32[3]: vertex X (bits 15:0, Q4 0..10240) and Y (bits 31:16, Q4 0..7680).
-//  24 u32[3]: vertex depth, D24 code * 256.
-//  36/40 u32: bounds X0/X1 and Y0/Y1 in low/high 16-bit halves.
-//  44..63: zero.
-// The GPU derives edges and the depth plane (vertex_triangle_setup), clipped
-// to the record bounds. Shading is flat without texture or key.
+// Record words, in order; the header tells which bracketed ones are present:
+//   header      23:0 R,G,B; 25:24 kind (Triangle=0,Rect=1,Line=2,Sprite=3);
+//               26 second triangle; 27 textured; 28 key/pitch word;
+//               29 scissor; 30 corner colors; 31 depth.
+//   [scissor]   x0|y0<<16, x1|y1<<16 in pixels, end exclusive.
+//   [texture]   20:0 base/4; 24:21 log2 width; 28:25 log2 height;
+//               29/30 repeat U/V.
+//   [key/pitch] 15:0 RGB565 key; 31:16 pitch/4 (else pitch = 2*width).
+//   points      13:0 x, 29:16 y, Q4. First point also carries 14 color
+//               write, 15 depth test, 30 depth write, 31 key enable; the
+//               second 15:14 depth function and 30 cull negative area.
+//   [depth]     textured triangle: plane; other triangle: D24*256 per corner;
+//               rectangle, line, sprite: one D24*256 constant.
+//   [colors]    R,G,B per corner.
+//   [q,u,v]     planes of a textured triangle.
+// A plane is {value at the third corner, step x, step y}. Except for a depth
+// value each word holds a 28-bit signed mantissa and a shift k: m*16*2^k.
+// Two triangles form a strip (0,1,2),(1,2,3) sharing every plane.
 //
 // Pass descriptor: magic,target,load flags(bit0=colorCLEAR,bit1=depthCLEAR,
 // bit2=depthDISCARD: depth is never stored and becomes invalid,
 // bit3=SKIP: tiles with no references keep their contents untouched),
 // clearRGB565,clearD24,tileTableAddress,tileCount(300),reservedZero (all u32).
 // Tile table: 300 {listAddress,count} u32 pairs. Empty lists have address zero.
-// Each nonempty list is an ordered array of u32 primitive-record addresses.
+// Each nonempty list is an ordered array of u32 record references: byte
+// address in bits 22:0, record length in words in bits 28:24, others zero.
 struct PassDescriptor {
     int target = 1;
     LoadOp color_load = LoadOp::Clear;
@@ -82,18 +69,34 @@ struct TileEntry {
     std::uint32_t address = 0;
     std::uint32_t count = 0;
 };
-struct DecodedPrimitive {
-    Primitive primitive;
+struct DecodedRecord {
+    // What the record draws, in order: at most two triangles or one 2D
+    // primitive. Empty when nothing is left to draw (zero area, culled or
+    // outside its scissor and the screen).
+    std::vector<Primitive> primitives;
     std::optional<TextureDescriptor> texture;
-    // False for a vertex triangle that draws nothing (zero area, culled or
-    // empty bounds); primitive is then an empty rectangle.
-    bool draws = true;
 };
-// Encoded size in bytes: prepared triangle 320, vertex triangle 64,
-// rectangle/sprite 80, line 88. The supported record count is unchanged.
+// Two triangles (0,1,2) and (1,2,3) in one record. Planes are anchored at
+// point 2, as in TriangleSource.
+struct TriangleStrip {
+    std::array<Point, 4> points{};
+    std::array<std::uint32_t, 4> depth{};
+    std::array<Color, 4> colors{};
+    Plane depth_plane{}, q{}, u{}, v{};
+    bool cull_negative = false;
+};
+// The same two triangles as separate sources. The second one lists its
+// corners as (1,3,2), which keeps the anchor last and undoes the strip's
+// alternating winding.
+std::array<TriangleSource, 2> split_strip(const TriangleStrip& strip);
+// Encoded size in bytes.
 std::size_t record_bytes(const Primitive& primitive);
-// Record size from its first word, as the GPU decides after its first burst.
-std::size_t record_bytes_for_kind(std::uint32_t first_word);
+struct RecordReference {
+    std::uint32_t address = 0;
+    unsigned words = 0;
+};
+std::uint32_t encode_reference(std::uint32_t address, std::size_t bytes);
+RecordReference decode_reference(std::uint32_t word);
 
 std::uint16_t read_u16(const std::vector<std::uint8_t>& bytes, std::size_t offset);
 std::uint32_t read_u32(const std::vector<std::uint8_t>& bytes, std::size_t offset);
@@ -111,6 +114,7 @@ std::vector<std::uint8_t> encode_packet(Opcode opcode, std::uint32_t sequence,
                                        const std::vector<std::uint8_t>& payload = {});
 struct HeapUpload {
     std::uint32_t address = 0;
+    bool overlap = false;
     std::vector<std::uint8_t> bytes;
 };
 // The sole WRITE_HEAP payload representation: address, decoded byte count,
@@ -118,14 +122,20 @@ struct HeapUpload {
 // Codes0/1/2/3 denote zero/sign-extended8/sign-extended16/literal32. The last
 // word is zero-padded by the encoder; only the declared bytes are written.
 // Unused final descriptor codes must be zero; no trailing bytes are accepted.
+// Bit 31 of the byte count marks an upload that may run while a pass draws:
+// the caller promises that this pass reads none of the written bytes.
 std::vector<std::uint8_t> encode_heap_upload(std::uint32_t address,
-                                          const std::vector<std::uint8_t>& bytes);
+                                          const std::vector<std::uint8_t>& bytes,
+                                          bool overlap = false);
 HeapUpload decode_heap_upload(const std::vector<std::uint8_t>& payload);
-std::vector<std::uint8_t> encode_primitive(const Primitive& primitive,
-                                         std::optional<TextureDescriptor> texture = {});
-// Encodes any kind-4 record, including one that draws nothing.
-std::vector<std::uint8_t> encode_vertex_triangle(const VertexSource& source, const RenderState& state);
-DecodedPrimitive decode_primitive(const std::vector<std::uint8_t>& bytes);
+std::vector<std::uint8_t> encode_record(const Primitive& primitive,
+                                        std::optional<TextureDescriptor> texture = {});
+// Encode records from what they carry, including ones that draw nothing.
+std::vector<std::uint8_t> encode_triangle(const TriangleSource& source, const RenderState& state,
+                                          std::optional<TextureDescriptor> texture = {});
+std::vector<std::uint8_t> encode_strip(const TriangleStrip& strip, const RenderState& state,
+                                       std::optional<TextureDescriptor> texture = {});
+DecodedRecord decode_record(const std::vector<std::uint8_t>& bytes);
 std::vector<std::uint8_t> encode_pass_descriptor(const PassDescriptor& descriptor);
 PassDescriptor decode_pass_descriptor(const std::vector<std::uint8_t>& bytes);
 TileEntry decode_tile_entry(const std::vector<std::uint8_t>& bytes);

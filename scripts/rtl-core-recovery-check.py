@@ -46,8 +46,8 @@ def main():
                 "PASS two accepted COPY writes and masked payloads drain during abort",
                 "PASS simultaneous COPY DONE and accept retain the younger write on the abort edge",
                 "PASS accepted reference burst drains on abort and next epoch renders fresh pointers",
-                "PASS eighty record words retain one-edge latency, burst/gap order and final-word-before-launch",
-                "PASS 2D record fetches use exact tail size and reject out-of-heap tails",
+                "PASS longest record retains one-edge latency, burst/gap order and final-word-before-draw",
+                "PASS record fetches use the exact length and malformed records fault before a draw",
                 *("PASS queued record cancellation kind%d preserves later draw state" % kind for kind in range(3))]
     if any(line not in output for line in required):
         raise RuntimeError("Recovery test did not establish every required race/drain case")
@@ -67,9 +67,9 @@ def main():
         "reference_recovery": {"accepted_reference_words_drained": 8,
             "quiet_response_handshake_checked": True, "quiet_native_buffer_ports_disabled": True,
             "fresh_epoch_reference_requests": 1, "fresh_epoch_references_rendered_in_order": 3},
-        "record_word_pipeline": {"record_lengths_words": [20, 22, 80], "latency_edges": 1,
+        "record_word_pipeline": {"record_lengths_words": [3, 16, 17, 25], "latency_edges": 1,
             "maximum_accepted_words_per_edge": 1, "sustained_first_burst_words": 16,
-            "later_response_bubbles_checked": True, "last_word_before_launch_checked": True,
+            "later_response_bubbles_checked": True, "last_word_before_draw_checked": True, "malformed_records_fault_before_draw": True,
             "cancellation_checked": ["abort", "fault", "reset"], "fresh_epoch_record_checked": True},
         "source_sha256": hashes, "generated_rom_sha256": digest(rom),
         "executable_sha256": digest(binary)}, indent=2) + "\n")

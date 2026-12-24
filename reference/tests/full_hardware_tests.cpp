@@ -765,7 +765,7 @@ void demo_tests() {
                 expect(actual.statistics().texture_samples != 0 && actual.statistics().keyed_rejected != 0,
                        "the original textured/keyed workload must actually execute");
                 if (scene == DemoScene::Showcase && time == 0)
-                    expect(color_hash(actual.color(1)) == 0x1d85d76382a08afbULL,
+                    expect(color_hash(actual.color(1)) == 0xe497b332dada2be2ULL,
                            "original showcase golden framebuffer changed");
             });
         }

@@ -11,7 +11,7 @@ digraph CurrentSystem {
     label="Host CPU / driver — outside simulated GPU execution time";
     color="#b8c7d3"; style="rounded,dashed"; fontsize=13;
     cpu_setup [label="Transform and homogeneous clipping\nProjection / Q4 triangle setup / lighting\nStable bins for 300 logical 32×32 tiles"];
-    cpu_program [label="HostPassCompiler / CPU packet encoder\nPersistent images + 320-byte prepared records\nTile table + ordered address lists\nUpload new/changed textures + transient heap\nTypical stream: WRITE_HEAP, SUBMIT_PASS,\nthen separate FENCE and PRESENT commands"];
+    cpu_program [label="HostPassCompiler / CPU packet encoder\nPersistent images + 12- to 100-byte draw records\nTile table + ordered address lists\nUpload new/changed textures + transient heap\nTypical stream: WRITE_HEAP, SUBMIT_PASS,\nthen separate FENCE and PRESENT commands"];
     cpu_setup -> cpu_program [label="prepared commands and pixels"];
   }
 

@@ -131,6 +131,29 @@ gradients, and stepping expressions must fit signed 64 bits. This deliberately
 rejects some poorly conditioned thin primitives until they are refined. A GPU
 must detect arithmetic overflow rather than treating it as valid wrapped data.
 
+### Planes in a draw record
+
+The equations above define an ideal integer plane. The GPU evaluates a plane
+from a reduced form anchored at the third corner `(X2,Y2)`:
+
+```text
+F(x,y) = value + floor((gx*(16*x+8-X2) + gy*(16*y+8-Y2) + 8) / 16)
+```
+
+- **Corner depths and colors.** `value` is corner 2 in the units above, with
+  depth given as D24.8. The GPU computes
+  `g = sign(N*D) * min(floor(|N|*4096/|D| + 1/2), 2^42-1)` with N formed from the
+  D24.8 depths (colors enter as `c*256`).
+- **`q`, `U`, `V` and textured depth.** The CPU supplies the three words. Each
+  except a depth value is `m*16*2^k` with a signed 28-bit `m` and `k <= 11`, so
+  it is within a relative `2^-28` of the ideal, or within 8 raw quanta.
+
+Evaluation keeps 42 bits of depth, 28 of each color, 40 of `q` and 45 of `U`
+and `V` in two's complement, and wraps outside the triangle. A covered sample
+lies between the corner values and does not wrap, so the preflight bound above
+does not apply to records. `derive_triangle()` and `wrap_plane()` in
+`reference/src` are the executable definition.
+
 ## Perspective correction and its supported domain
 
 For each post-clip triangle, define `r_i=1/w_i` and a single scale

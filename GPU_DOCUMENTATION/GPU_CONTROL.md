@@ -1,7 +1,7 @@
 # GPU control: CPU interface, commands and examples
 
 This is the CPU programmer's guide for the **implemented RTL**, protocol
-**N20K-SYS-0.3**. Read [GPU_ARCHITECTURE.md](GPU_ARCHITECTURE.md) for the rendering
+**N20K-SYS-0.4**. Read [GPU_ARCHITECTURE.md](GPU_ARCHITECTURE.md) for the rendering
 pipeline and CPU/GPU division of work. These two files are the primary GPU
 documentation and must be updated with architecture or control changes in the
 same change and pushed with those changes to GitHub.
@@ -16,11 +16,13 @@ terminal and a native GPU service. Physical electrical margins remain
 The examples implement generic packet/driver logic; their transport callbacks
 must be connected to the eventual board interface or a simulator adapter.
 
-Version **0.3** uses packet minor version 3 and primitive record version 2.
-Rectangle and sprite records use 80 bytes, and lines use 88 bytes. Prepared
-and vertex triangles use 320 and 64 bytes respectively. Rebuild GPU
-applications that write record words directly. The GPU checks the record
-version independently of the packet header. `WRITE_HEAP` uses the lossless
+Version **0.4** (2026-12-24) uses packet minor version 4 and replaces every
+draw record with one [compact format](#6-draw-records) of 12 to 100 bytes. A
+tile-list entry now carries the record's length beside its address, and an
+upload can be marked to run while a pass draws
+([section 4](#4-memory-passes-and-buffer-ownership)). No 0.3 record or packet
+is decoded: a 0.3 host faults with transport code 8, and a 0.4 host reports an
+invalid capability readback on a 0.3 image. `WRITE_HEAP` keeps the lossless
 encoding introduced in 0.2.
 
 **Hardware compatibility policy:** old host software or packet formats must
@@ -30,10 +32,9 @@ instead of retaining a resource-consuming legacy path. Compatibility with no
 additional hardware cost is allowed. Current-format validation remains
 required, and this policy changes none of the packet formats documented here.
 
-Control and coordinate-buffer timing changes preserve prepared-field widths,
-numeric overflow behavior, reply ordering and completion checks. Drivers still
-honor backpressure and wait for replies/status; they do not adjust commands for
-the buffer's internal coordinate widths or infer completion from clock counts.
+Internal timing changes preserve reply ordering and completion checks. Drivers
+honor backpressure and wait for replies/status; they never infer completion
+from clock counts.
 
 An accepted SDRAM transaction now has one internal validation/startup clock
 before transfer scheduling. This also delays an invalid transaction's internal
@@ -98,9 +99,21 @@ Since 2026-12-04 each set holds even and odd color pixels in separate
 banks and every bank writes whole words. Packets, replies and the
 specified pixels are unchanged; 42 of the 46 RAM banks are used.
 
+Since 2026-12-24 (protocol 0.4):
+- **Compact records.** The CPU sends a triangle's corners and drawing state;
+  the GPU derives edges, bounds, winding, the per-tile window and all
+  gradients of corner depths and colors. A flat triangle takes 28 bytes and a
+  textured one 68, where 0.3 took 64 and 320. Two triangles that share an
+  edge and their planes can be one record. Rounding of the planes changed:
+  up to 17 of 307,200 color pixels differ per frame of the repository demo,
+  and depth by at most one code.
+- **Uploads during a pass.** `SUBMIT_PASS` retires once its descriptor is
+  accepted. A marked `WRITE_HEAP` and one `PRESENT` of the pass's own target
+  then execute while it draws; everything else waits for its end.
+
 ## 1. What the CPU sends
 
-The CPU sends an ordered stream of packets. It uploads textures and prepared
+The CPU sends an ordered stream of packets. It uploads textures and
 draw records into GPU SDRAM, submits passes, waits for fences, and presents a
 completed back buffer. It does not write pixel, triangle or sprite position
 registers to directly manipulate persistent display objects.
@@ -427,13 +440,13 @@ Manufacturer sources: [Core2350B schematic](https://files.waveshare.com/wiki/Cor
 
 `gpu_bus.pio` defines the byte transport, `gpu_display.cpp` controls it, and
 `nano_gpu.cpp` serializes packets and issues terminal commands.
-The 0.3 RTL uses the packet version and short-record encoder in the
-[MPC-2350 companion firmware](https://github.com/apc53pro/MPC-2350/tree/0b64ea7aa6ea6af5b2259c242d0ead6fa3ff9fb9).
+The 0.4 RTL needs firmware API 1.22 or later, which sends packet minor 4 and
+expects this image's capabilities. The last published 0.3 firmware does not
+start with it.
 `font.cpp` supplies the bitmap font for the **40×30 black-on-white terminal**.
 The FPGA copies each 16×16 glyph and scans out the front buffer over HDMI.
-Applications that build records directly must write record version 2 and
-upload the kind-specific byte count. The firmware encoder keeps its native
-input structure and returns the same success or error codes.
+Applications write draw records themselves, as the little-endian words of
+[section 6](#6-draw-records); the firmware has no record encoder.
 
 The CPU submits each byte operation through the TX FIFO of one PIO2 state
 machine and waits for its completion in the RX FIFO. PIO controls the clock,
@@ -521,7 +534,7 @@ shows the last address byte driven and sensed at the RP data pads. Equal
 values check the local output level, not inter-board continuity.
 For an offline link, `GPU_PROBE` reads immutable capability bytes 64..79 through
 the sideband path without submitting/retrying packets. Its expected hexadecimal
-prefix for 0.3 is `0 3 8 20` (8-bit bus, 32-pixel tiles). All-ones responses
+prefix for 0.4 is `0 4 8 20` (8-bit bus, 32-pixel tiles). All-ones responses
 point to invalid readback and require checking data/control wiring and bus drive.
 An all-zero or otherwise incorrect capability prefix reports `invalid capability
 readback` rather than being treated as an SDRAM initialization timeout: these
@@ -610,9 +623,9 @@ address path without an FPGA change:
   GPU_RESET_N LOW, release, 64 idle edges), without the configuration wait or
   client startup. It then reads capability registers **`0x41 0x42 0x43 0x41`**,
   never `0x40` first, and prints
-  `GPU LATCHTEST: <4 HEX bytes>; edges=<4 decimal>; expected=3 8 20 3`.
-  On 0.3, `3 8 20 3` means that these address writes reached the latch.
-  `3 3 3 3` matches latching only the first address after reset. `0 0 0 0` matches the
+  `GPU LATCHTEST: <4 HEX bytes>; edges=<4 decimal>; expected=4 8 20 4`.
+  On 0.4, `4 8 20 4` means that these address writes reached the latch.
+  `4 4 4 4` matches latching only the first address after reset. `0 0 0 0` matches the
   FPGA seeing other addresses, for example a fixed `0x40`. These signatures
   come from the host model and are not unique diagnoses.
 - **`GPU_DRIVE <hex>`** (one or two hexadecimal digits) releases the bus,
@@ -689,7 +702,7 @@ adds one idle rising edge, submits no packet and continues to the held read
 even if idle RVALID is wrong.
 
 It freshly selects register **65 / `0x41`**, whose immutable expected
-byte is **`0x03`** for 0.3, including the repository image, and **`0x02`** for earlier 0.2 images. It releases all RP data outputs, asserts RD_N LOW with
+byte is **`0x04`** for 0.4, including the repository image, and **`0x03`** for 0.3 images. It releases all RP data outputs, asserts RD_N LOW with
 WR_N/ALE_N HIGH, and clocks until RVALID is sampled HIGH or the 250 ms read
 timeout expires. It then **keeps HCLK HIGH and RD_N LOW**, including when the
 data is zero or RVALID timed out. An address-write/WREADY timeout instead
@@ -769,8 +782,8 @@ buffers in static storage, objects or the heap, never in local arrays.
 
 ### NARM GPU interface
 
-Firmware API 1.19 advertises `NARM_CAP_GPU` (bit 6) and exposes
-`NativeGpuApiV1` version 1.1 through interface `NARM_INTERFACE_GPU` (`0x0500`)
+Firmware API 1.22 advertises `NARM_CAP_GPU` (bit 6) and exposes
+`NativeGpuApiV1` version 2.0 through interface `NARM_INTERFACE_GPU` (`0x0500`)
 and the context's `gpu_api` pointer. Only the running, focused application can
 submit GPU operations on Core 0. The terminal and NARM share a single firmware
 client, with one sequence, epoch and front/back buffer state. The terminal
@@ -798,20 +811,20 @@ block, which firmware serializes to the GPU.
 | `BACK_TARGET` (`0x0100`) | None | Returns the writable physical target, 0 or 1. |
 | `ENCODE_PASS` (`0x0101`) | `out, target, flags, clear_rgb565, clear_d24, table` | Encodes the 32-byte descriptor in CPU memory. Use the current FPGA image for depth DISCARD. |
 | `ENCODE_TILE` (`0x0102`) | `out, list, count` | Encodes an 8-byte tile entry. |
-| `ENCODE_PRIMITIVE` (`0x0103`) | `out, input` | Encodes the version-2 record of the input kind from a separate CPU-side `NarmGpuPrimitive`. |
 | `LINK_STATUS` (`0x0104`) | `out` | Reads the 64-byte sideband status bank even if the packet client is offline. |
 | `ABORT` (`0x0105`) | None | Issues the out-of-band soft abort and waits for recovery. |
 | `RESET` (`0x0106`) | None | Issues a hard reset and reloads the terminal font. |
 | `FRAME_READY` (`0x0107`) | None | Returns 1 after earlier commands and any async present retire, or 0 while busy. |
 | `TRY_PRESENT` (`0x0108`) | `target, token` | Returns 1 when it queues the present, or 0 while busy. |
-| `PRESENT_BEGIN` (`0x0109`) | `target, token` | Sends `PRESENT` for the back buffer and returns without reading its reply. Until the reply is read, `WRITE_HEAP` and `SUBMIT_PASS` go out at once; any other command reads it first. |
+| `PRESENT_BEGIN` (`0x0109`) | `target, token` | Sends `PRESENT` for the back buffer and returns without reading its reply. Until the reply is read, both `WRITE_HEAP` commands and `SUBMIT_PASS` go out at once; any other command reads it first. |
 | `PRESENT_END` (`0x010A`) | None | Reads the open `PRESENT_BEGIN` reply, waiting for the swap. Does nothing when none is open. |
+| `WRITE_HEAP_DURING_PASS` (`0x010B`) | `destination, source, byte_count` | As `WRITE_HEAP`, but marked to run while a pass draws ([section 4](#uploads-during-a-pass)). The caller promises that no unfinished pass reads those bytes. |
 
 The other commands return zero on success. Negative results are unknown
 command (`-1`), invalid arguments (`-2`), missing capability (`-3`), the
 caller lacking GPU focus or an asynchronous present still pending (`-4`),
-and device failure (`-5`). The record builders cover all current primitive
-settings. Applications prepare geometry, build ordered lists of primitive
+and device failure (`-5`). Applications prepare geometry, write their
+records, build ordered lists of primitive
 addresses, and keep assets immutable while the GPU uses them.
 
 **Always cache reusable textures, fonts, glyphs and sprites in GPU VRAM.**
@@ -841,38 +854,38 @@ is no overlap.
 **The NARM draw SDK** (`sdk/narm_gpu_draw.tch` in the MPC-2350 firmware
 repository, documented in its `NARM_GPU.md`) builds records, tile lists and
 passes for applications. Since 2026-11-15 it covers every drawing feature of
-the GPU. No packet, record format or GPU behaviour changed; the additions are
-CPU-side:
+the GPU:
 - **Resident images:** RGB565 images at stable VRAM addresses, uploaded on
   first use, after a change (only the changed rows) or after residency loss.
 - **Sprites:** 1:1 and sprite-sheet parts (kind 3), with color key and
   constant depth.
 - **Transformed sprites:** scaled, flipped, rotated and tinted, drawn as two
-  textured kind-0 triangles.
-- **General kind-0 triangles:** flat, Gouraud or any textured mode, with
+  textured triangles.
+- **General triangles:** flat, Gouraud or any textured mode, with
   perspective, clamp or repeat, key, depth and culling. They take subpixel
   vertices, which the SDK clips to the viewport.
 - **Copies:** image blits and copies from the displayed frame. Each is
   clipped on the CPU and ordered after the draws staged before it.
 - **Drawing state:** a clip rectangle (the record scissor, also used for
   binning), the depth function, and depth for 2D primitives.
-- **Binning (2026-12-01):** kind-4 triangles that span several tiles are
-  listed only in the tiles that pass the GPU's tile test (see
-  [Vertex triangle records](#vertex-triangle-records-kind-4-64-bytes)). In
-  DRIVE LAB frames this removes 16–19% of the kind-4 references, nearly all
-  of those that cover no pixel, and leaves every frame pixel-identical. It
-  costs the CPU about 100k more Thumb instructions per frame in binning.
+- **Binning (2026-12-01):** triangles that span several tiles are listed only
+  in the tiles they can touch. In DRIVE LAB frames this removed 16–19% of the
+  references, nearly all of those that cover no pixel, and left every frame
+  pixel-identical. It costs the CPU about 100k more Thumb instructions per
+  frame.
+- **Two banks (2026-12-24):** the pass, table, lists and records of one frame
+  live in one of two banks. The next frame goes to the other one with
+  `WRITE_HEAP_DURING_PASS`, so sending overlaps drawing. Image uploads stay
+  ordinary uploads, because an unfinished pass may read the old pixels.
 
-Its triangle setup is the binary32 setup with exact fallback described in
-[Preparing triangle records](#preparing-triangle-records). Its test replays a
-NARM program's commands through the firmware client and this repository's
+It computes only the texture planes, in binary32 with an exact fallback; the
+GPU derives the rest. Its test replays a NARM program's commands through the firmware client and this repository's
 oracle, and compares the frames with independently computed images. A
-binning test (`tests/gpu/check_draw_sdk_binning.py`) checks that no kind-4
-reference fails the GPU's tile test and that no covered tile loses its
+binning test (`tests/gpu/check_draw_sdk_binning.py`) checks that no
+reference misses its tile and that no covered tile loses its
 reference. The replays need an oracle that speaks the firmware's protocol
-0.3, as `main` does since 2026-12-10; an oracle built from an earlier 0.2
-checkout reports 0.2, and the client then stops at `begin` with an invalid
-capability readback.
+0.4; with an older one the client stops at `begin` with an invalid capability
+readback.
 
 `narm_gpu_try_present()` is exercised in the software model. The board still
 has intermittent failures with that path. While such a swap is pending,
@@ -932,12 +945,12 @@ retransmission in this protocol revision.
 
 ### Programming and first board bring-up
 
-The repository programming image below is the board's 0.3 image: it requires
-packet minor 3 and record version 2 on the same pin assignments, so pair it
-with 0.3 firmware. Earlier repository images, up to `39fc7dd6`, require 0.2
-firmware. A GPU program that writes version-1 records directly must
-be rebuilt for the new record version even when its firmware sends 0.3
-packets. Use a coordinated firmware and GPU build when switching versions.
+The repository programming image below speaks protocol 0.4 on the same pin
+assignments. **It has not run on a board yet.** Pair it with firmware API 1.22
+or later, and rebuild every GPU program for NARM GPU interface 2.0; the
+firmware refuses to load older ones. The board itself still holds the 0.3
+image `9d7f2714…167c47`, which needs the 0.3 firmware. Switch the image, the
+firmware and the programs together.
 
 Use the full-board image `bitstreams/tangnano20k/nano-gpu.fs` and its matching
 `docs/hardware/tang20k-board.json` implementation report. Do not program a
@@ -966,6 +979,8 @@ existing package pins and host-pad constraints, while the best signed
 V1.9.11.03 route reached 58.533 MHz. `make tang20k` therefore selects
 V1.9.8.11 at 1/2 again; its provenance stays unverified and the encrypted
 netlist still prevents the SiP connection check.
+The compact-record RTL (2026-12-24) routes at V1.9.8.11, 1/2 with a
+69.057 MHz estimate for the 58.5 MHz core.
 The architecture guide's section 12 links the source hashes, checked image
 metadata and all remaining reset-release violations. The design runs at
 58.5 MHz core/SDRAM, 25.2 MHz pixels and 126 MHz serialization.
@@ -992,9 +1007,12 @@ the corrected 58.5 MHz image**, which reports 58,500,000 core Hz in
 capability offset 24. The 50.4 MHz image is the fallback.
 
 The repository programming image is **7,264,137 bytes**, SHA-256
-`9d7f27140526d57bdccf491116fda53bd936ffe4b2b0e32cee6046618e167c47`: the
-corrected 58.5 MHz image the board runs (committed 2026-12-10). The previous
-repository image (`39fc7dd6…1730`, 50.4 MHz, protocol 0.2) added row exit and
+`dc4286948ede2e843edcdaba2db8445526d4af02a8a968e693afbf35a8ef5d35`: compact
+records and uploads during a pass (protocol 0.4, 2026-12-24), built and
+simulated but **never flashed or tested on the board**. The previous
+repository image (`9d7f2714…167c47`, protocol 0.3, from commit `b1ca259`) is
+the one the board runs and the fallback, together with its 0.3 firmware. The
+one before it (`39fc7dd6…1730`, 50.4 MHz, protocol 0.2) added row exit and
 overlapped PRESENT, with no packet or capability change. Firmware that sends
 `PRESENT` and then uploads before reading the reply overlaps them with the
 wait for vertical blank. On 2026-11-13 it was written to the board's SPI
@@ -1026,34 +1044,14 @@ An older image (`3fc16700…06ef`, user code `0xE7A9`, flashed and verified on
 2026-11-08) and the one before it (`a249064f…9ef9`, user code `0x3354`)
 reject SKIP with fault 6 but accept the depth-DISCARD flag (bit 2); the image
 before those (`55ebdfbd…d170`, user code `0x33E2`) rejects DISCARD too.
-Pair the repository image with the 0.3 draw SDK and firmware.
+Pair the repository image with the 0.4 draw SDK and firmware.
 The [programming-file check](../docs/hardware/tang20k-bitstream-check.json)
 verifies device ID, declared frame count and frame CRCs against that hash. The
 [functional report](../docs/hardware/tang20k-functional.json) separately scopes
 wrapper-model and real-core simulation; neither is a physical-board test.
 
-The current RTL pipelines triangle edge initialization through its
-existing multiplier (nine core clocks instead of 24). That edge scheduler leaves packet bytes, capabilities, numeric validation,
-coverage, resource residency and completion
-ordering are unchanged; drivers continue to honor readiness and fences and
-do not insert delays based on this private setup latency. Both prepared
-triangles and kind-4 triangles use it after their record preparation.
-The repository image and its reports include this scheduler.
-For short-record RTL the host compiler sends the exact 2D record prefix
-through the existing encoded upload. With a 25.2 MHz logical host the
-148-rectangle UI sends 12,386 instead of 15,503 bytes and reaches its fence
-13.76–15.09% sooner with depth store. At a slower logical host of about
-249.5 kHz, it reaches the same fence in 4,346,376 instead of 5,155,386 core
-clocks. [The short-record benchmark](../docs/benchmarks/rtl-short-2d-records.json)
-records both simulated cadences, including first-use uploads where needed.
-The RP2350 PIO and physical link need separate measurement.
-[The source-matched edge-setup experiment](../docs/benchmarks/rtl-edge-setup-pipeline.json)
-separates RTL cycle measurements, including phase-dependent pass-duration
-increases, from whole-board static timing. Its local candidate builds retain
-the explicitly hashed, separately owned uncommitted host-pad constraints;
-they do not establish physical electrical margins or hardware FPS, and a
-clean checkout alone does not reproduce their routes. This change does not
-publish or program a replacement image.
+Record setup time is private to the GPU. Drivers honor readiness and fences and
+never insert delays based on it.
 
 Check the release checksum from the repository root with:
 
@@ -1157,7 +1155,7 @@ No C compiler structure layout or padding is transmitted.
 | --- | ---: | --- |
 | 0 | 4 | `4E 47 50 55`, ASCII `NGPU`; LE u32 `0x5550474E`. |
 | 4 | 1 | Major version **0**. |
-| 5 | 1 | Minor version **3**. |
+| 5 | 1 | Minor version **4**. |
 | 6 | 2 | Opcode, u16. |
 | 8 | 4 | Payload byte length, excluding this header; maximum 1024. |
 | 12 | 4 | Request sequence, u32, nonzero and strictly increasing within the epoch. |
@@ -1193,8 +1191,8 @@ Offsets in the payload column are relative to the first byte after the header.
 | --- | --- | --- | --- |
 | `0x0001` | `GET_CAPS` | Empty. | Common 12 bytes + 64 capability bytes; **92 bytes total**. |
 | `0x0002` | `GET_STATUS` | Empty. | Common 12 bytes + 64 status bytes; **92 bytes total**. |
-| `0x0003` | `WRITE_HEAP` | u32 destination at 0, u32 **decoded byte length 1..956** at 4, then grouped encoded words at 8; total payload at most 1024 bytes. | No reply; completion through a later fence/status sequence. |
-| `0x0004` | `SUBMIT_PASS` | u32 pass-descriptor address at 0; **4 bytes**. | No reply; later fence waits for rendering and stores. |
+| `0x0003` | `WRITE_HEAP` | u32 destination at 0, u32 **decoded byte length 1..956** at 4 with the [during-pass mark](#uploads-during-a-pass) in bit 31, then grouped encoded words at 8; total payload at most 1024 bytes. | No reply; completion through a later fence/status sequence. |
+| `0x0004` | `SUBMIT_PASS` | u32 pass-descriptor address at 0; **4 bytes**. | No reply; retires when its descriptor is accepted. A later fence waits for rendering and stores. |
 | `0x0005` | `COPY_RECT` | **56 bytes**, layout in section 8. | No reply; later fence waits for the copy. |
 | `0x0006` | `FENCE` | u32 caller token at 0; **4 bytes**. | Common payload only; **28 bytes total**. |
 | `0x0007` | `PRESENT` | u32 physical color target at 0, u32 presentation token at 4; **8 bytes**. | Common payload only, after the swap at vertical blank; **28 bytes total**. |
@@ -1287,6 +1285,27 @@ LOAD and partial copies additionally require valid preserved contents.
 The old front becomes writable at the swap. Never mutate the displayed or
 sealed buffer. Late rendering repeats the current front.
 
+### Uploads during a pass
+
+`SUBMIT_PASS` retires as soon as the GPU has accepted its descriptor, and the
+pass draws in the background. Until it ends:
+
+- a `WRITE_HEAP` with **bit 31 of its length word** set executes at once;
+  without the mark it waits for the pass to end;
+- one `PRESENT` of the pass's own target executes at once. It swaps at the
+  first vertical blank after the pass ends, and marked uploads keep running;
+- every other command waits, so a completed `FENCE` still means that the
+  pass has ended. Commands start in order: a marked upload sent behind a
+  waiting command waits with it.
+
+The mark is the host's promise that the running pass reads none of the
+written bytes. Records, tile lists, the tile table and the descriptor of the
+next pass therefore need a **second bank** of heap memory, used in turn. A
+broken promise can give a wrong picture or a record fault, never an access
+outside the heap. The status field "last completed command sequence" stays at
+the last command before the pass until the pass ends, even while later
+commands execute. A fault or abort in the pass or in an upload stops both.
+
 The current RTL retires a valid `PRESENT` at once and keeps the swap pending
 (**overlapped PRESENT**). Until the swap, only `WRITE_HEAP` commands execute;
 any other command waits in the queue. A pass or copy that writes the old
@@ -1317,8 +1336,20 @@ The CPU may copy front to back first when preservation of that image is needed.
 
 The table is 300 entries of `{u32 list_address, u32 reference_count}`: **2400
 bytes**, in order `tile_index = (y/32)*20 + x/32`. Each referenced list contains
-ordered u32 primitive-record addresses. Empty lists have count zero **and**
+ordered u32 record references. Empty lists have count zero **and**
 address zero. Nonempty lists and records are four-byte aligned heap ranges.
+A **record reference** is one word:
+
+| Bits | Meaning |
+| --- | --- |
+| 22:0 | Record byte address in the heap, 4-byte aligned |
+| 23 | Zero |
+| 28:24 | Record length in words, 3 to 25 |
+| 31:29 | Zero |
+
+A reference with a zero length, a set reserved bit, or a range that is
+unaligned or leaves the heap faults with code 3. A length that does not match
+the record's contents faults with code 6, before the record draws.
 Total references per pass must not exceed `1,048,576`; the supplied CPU compiler
 additionally limits its input to 16,384 primitive records.
 
@@ -1327,9 +1358,8 @@ with an exact tail at the list's declared end. Lists of one or two
 references use individual one-word reads through the same command path.
 References still execute and validate in their original list order. The
 first pointer in a burst goes directly to the executor, and the remaining
-pointers temporarily occupy the existing COPY row RAM. The bin format,
-packet version and physical pin assignments stay the same. Use the same
-address alignment, entry counts and ordered reference fields.
+pointers temporarily occupy the existing COPY row RAM. The bin format
+and physical pin assignments are unaffected.
 
 Without bit 3, the load flags apply to every tile, including empty ones; the
 result is as if each tile were loaded or cleared and then stored. Only the
@@ -1359,8 +1389,8 @@ and the external depth stays valid afterwards only if it was valid before or
 is discarded. Use it to redraw only part of a frame with a CLEAR: list every
 tile drawn now **and** every tile that may still hold earlier drawing in that
 physical buffer. A tile that must be cleared but has nothing to draw needs one
-reference to a record that draws nothing; a rectangle with an empty scissor
-(words 4..7 zero) is binned by its bounds and is clipped away at once. The
+reference to a record that draws nothing, such as a rectangle whose two
+corners are equal. The
 MPC-2350 draw SDK tracks those dirty tiles per color buffer and uses SKIP
 after the first full clear of each buffer. For incremental updates it also
 tracks tiles that can differ between the two buffers, copies only those tiles
@@ -1438,13 +1468,13 @@ There is no second host-domain copy of all 64 bytes.
 | Byte offset | Type | Current value / meaning |
 | --- | --- | --- |
 | 0 | u8 | Major 0. |
-| 1 | u8 | Minor 3. |
+| 1 | u8 | Minor 4. |
 | 2 | u8 | Bus data width 8. |
 | 3 | u8 | Tile side 32. |
 | 4 | u32 | SDRAM bytes: `0x800000`. |
 | 8 | u32 | Heap base: `0x258000`. |
 | 12 | u32 | Maximum request payload: 1024. |
-| 16 | u32 | Maximum primitive record size in bytes: 320. See section 6 for exact lengths. |
+| 16 | u32 | Maximum record size in bytes: 100. |
 | 20 | u32 | Maximum pass references: 1,048,576. |
 | 24 | u32 | Configured core Hz: board 58,500,000 (50,400,000 before 2026-12-04); default simulation 100,800,000. Not measured Fmax. |
 | 28 | u32 | Host-divider metadata: board 0 (independent), default simulation 4; host supplies its clock. |
@@ -1455,7 +1485,7 @@ There is no second host-domain copy of all 64 bytes.
 | 48 | u32 | Display FIFO pixels: 2048. |
 | 52 | u32 | Width: 640. |
 | 56 | u32 | Height: 480. |
-| 60 | u32 | Current feature mask `0x000001FF`. Bit 8 means kind-4 vertex triangles are supported; earlier images report `0x000000FF` and fault on kind 4. Do not infer future features from reserved bits. |
+| 60 | u32 | Current feature mask `0x000001FF`. The protocol version, not this mask, identifies the record format. Do not infer future features from reserved bits. |
 
 ### Fault codes and recovery
 
@@ -1507,212 +1537,129 @@ reinitializes attachments, and invalidates heap assumptions. Therefore epoch
 is not a globally unique power-cycle identifier: a reconnecting driver must
 establish a fresh transport session and discard stale bytes/completions.
 
-## 6. Primitive record formats
+## 6. Draw records
 
-Zero the record's bytes before encoding it. All kinds use record version 2.
+A record is 3 to 25 little-endian u32 words. It holds a primitive's points,
+its drawing state and only the values the GPU cannot derive. Records are
+four-byte aligned heap ranges; the [tile reference](#pass-descriptor-32-bytes-address-aligned-to-four-bytes)
+gives the length.
 
-| Kind | Record | Bytes |
+Words appear in this order. Bracketed groups are present only when the header
+says so:
+
+1. **Header.** 23:0 color as RGB888 with R in the low byte; 25:24 kind
+   (0 triangle, 1 rectangle, 2 line, 3 sprite); 26 second triangle; 27
+   textured; 28 key/pitch word; 29 scissor; 30 corner colors; 31 depth words.
+2. **[Scissor]**, two words `x0 | y0 << 16` and `x1 | y1 << 16`: whole pixels,
+   end exclusive, X at most 640 and Y at most 480. Without it, only the outline
+   and the screen limit the draw.
+3. **[Texture]**: 20:0 base address / 4; 24:21 log2 width; 28:25 log2 height;
+   29 repeat U; 30 repeat V; 31 zero. An axis without repeat clamps.
+4. **[Key/pitch]**: 15:0 raw RGB565 color key; 31:16 pitch in bytes / 4.
+   Without this word the pitch is twice the width.
+5. **Points**: 13:0 X, 29:16 Y, unsigned, in 1/16 pixel (Q4), at most 16375.
+   The spare bits 15:14 and 31:30 hold state in the first two points and are
+   zero in the others:
+   - first point: 14 color write, 15 depth test, 30 depth write, 31 color-key
+     enable;
+   - second point: 15:14 depth function (0 LESS, 1 LEQUAL, 2 ALWAYS), 30 cull,
+     31 zero.
+6. **[Depth]**: a textured triangle has one plane (below) whose value is
+   unsigned D24.8; other triangles have one unsigned D24.8 depth per corner
+   (`D24 * 256`); 2D kinds have one D24.8 constant, of which bits 31:8 count.
+   Depth test or depth write without depth words is malformed.
+7. **[Corner colors]**: one RGB888 word per corner, triangles only.
+8. **Texture planes `q`, `U`, `V`**, textured triangles only.
+
+| Kind | Points | Smallest record |
 | --- | --- | ---: |
-| 0 | Prepared triangle | 320 |
-| 1 | Rectangle | 80 |
-| 2 | Line | 88 |
-| 3 | Sprite | 80 |
-| 4 | [Vertex triangle](#vertex-triangle-records-kind-4-64-bytes) | 64 |
+| Triangle | Corners 0, 1, 2 | 16 bytes; 28 with depth; 68 textured with depth |
+| Two triangles | Corners 0 to 3 of a strip: triangles (0,1,2) and (1,2,3) share the supplied planes; the GPU works out each triangle's own gradients from corner depths and colors | 20 bytes; 72 textured with depth |
+| Rectangle | First corner, end corner (exclusive); a pixel edge is `16*x` | 12 bytes |
+| Line | Both end pixels at their centers, `16*x + 8` | 12 bytes |
+| Sprite | Source position `16*u`, first corner, end corner; textured | 20 bytes |
 
-Each list entry holds a four-byte-aligned record address. The first 64 bytes
-must lie in the heap. Once the GPU reads the kind, it checks the full extent
-before fetching the remaining words, with code 3 on an out-of-heap range.
-A 2D record fetch uses one 64-byte burst and one short burst. Reserved fields
-within the record must be zero. Data following the record belongs to the
-next heap allocation.
+A malformed record faults the pass with code 6 and draws nothing: a wrong
+length, a reserved bit set, depth function 3, a second triangle or corner
+colors on a 2D kind, a textured rectangle or line, an untextured sprite, or a
+key/pitch word without a texture.
 
-`WRITE_HEAP` decodes these records into SDRAM. The
-[earlier standalone experiment](../docs/hardware/upload-codec.md) measured a
-separate decoder and failed GPU co-residency probe; the current implementation
-instead shares the existing upload staging and register datapath.
+**Clipping.** Points are unsigned, so the host clips anything left of or above
+the screen; X up to 1023 and Y up to 1023 pixels form a right/bottom guard
+band. Clip a line's endpoints to the screen before encoding it. Lines include
+both endpoints and use the global line sequence in the
+[numeric contract](../docs/spec/rasterization.md#2d-coverage); never restart a
+line from tile-clipped endpoints. Coverage uses pixel centers with the
+top-left rule for triangles; bin by the pixel-center bounds
+`(min+7)>>4` to `(max+8)>>4`, and a line by its inclusive endpoint box.
 
-| Offset | Type / size | Meaning |
-| --- | --- | --- |
-| 0 | u32 | Kind bits 0..7; version bits 8..15; color write bit 16, depth test bit 17, depth write bit 18, color-key enable bit 19. Bits 20..31 zero. |
-| 4 | u32 | Shade mode bits 0..7; depth function bits 8..15; U REPEAT bit 16; V REPEAT bit 17; texture descriptor present bit 18. Bits 19..31 zero. |
-| 8 | u32 | Constant RGB888: R in bits 0..7, G in 8..15, B in 16..23; high byte zero. |
-| 12 | u32 | Raw RGB565 color key in low 16 bits; zero if keying disabled; high half zero. |
-| 16 | i32 × 4 | Scissor `{x0,y0,x1,y1}`, half-open. |
-| 32 | i32 × 4 | Primitive bounds `{x0,y0,x1,y1}`; all zero for a line. |
-| 48 | u32 × 4 | Texture `{base,width,height,pitch_bytes}`; all zero if descriptor absent. |
-| 64 | u32 | Constant D24 for 2D; zero for a triangle. |
-| 68,72 | i32, i32 | Sprite source X/Y or line endpoint A X/Y; zero for triangle/rectangle. |
-| 76 | u32 | Reserved zero. |
-| 80 | i32 × 6 or i32 × 2 | Triangle Q4 vertex `{X0,Y0,X1,Y1,X2,Y2}`, or line endpoint B X/Y at 80 and 84. |
-| 104 | 3 × 16 bytes | Triangle edges `{i32 A,i32 B,i32 C,u32 inclusive}`; inclusive is 0 or 1. |
-| 152 | 7 × 24 bytes | Triangle planes in order **z,r,g,b,q,U,V**; each `{i64 seed,i64 step_x,i64 step_y}`. |
+**Winding.** `area = (X1-X0)(Y2-Y0) - (Y1-Y0)(X2-X0)`, with Y pointing down.
+Zero area draws nothing. Negative area draws nothing when the cull bit is set
+and otherwise draws the same pixels as the opposite order. The second
+triangle of a strip is listed in the opposite direction, and the GPU accounts
+for that: one cull bit serves both.
 
-Shade modes: 0 FLAT, 1 GOURAUD, 2 TEXTURE_REPLACE, 3 TEXTURE_FLAT_MODULATE,
-4 TEXTURE_GOURAUD_MODULATE. Depth functions: 0 LESS, 1 LEQUAL, 2 ALWAYS.
-Each address axis uses CLAMP when its REPEAT bit is zero.
+**Color.** The header color is flat shading for an untextured primitive and a
+multiplier for a textured one; white leaves the texture unchanged. Corner
+colors replace the header color with interpolated RGB. Sprites accept a tint
+the same way and have no scaling, flipping or rotation: use textured
+triangles for those. Color writes, depth writes and depth testing are
+independent. A rejected color key suppresses **both** attachment writes, and
+the key is compared before RGB expansion or modulation.
 
-Scissors, rectangle/sprite bounds, sprite source origins and line endpoints
-use integer pixels. Bounds are half-open; a 1×1 rectangle draws one pixel.
-Line endpoints must be CPU-clipped inside the viewport before encoding. Lines
-include both endpoints and use the global line sequence in the
-[numeric contract](../docs/spec/rasterization.md#2d-coverage); never restart the
-line from separately clipped tile endpoints. Bin a line using the inclusive
-endpoint bounding box converted to half-open bounds, intersected with scissor
-and viewport, even though its record's bounds field is zero.
+**Textures** are little-endian RGB565 with power-of-two sides of 1 to 1024 and
+nearest sampling (floor, then clamp or repeat per axis). The pitch is at least
+`2*width`. The full `pitch*height` extent must lie in the heap, or the pass
+faults with code 6. A sprite whose source runs past its texture is clamped or
+repeated there. A triangle that writes no color and has no key needs no
+texture sampling. `WRITE_HEAP` decodes records like any other data.
 
-Rectangles and lines support flat, untextured, unkeyed color. Sprites support
-raw 1:1 texture replacement with optional key and constant depth; mode 0 is also
-accepted as a raw sprite alias, but new drivers should use mode 2. Sprites have
-no scaling, flipping, rotation or Gouraud/modulated shading. Copies are a
-different command, not shaded primitives. Color/depth writes and depth testing
-are independently enabled. Key rejection suppresses **both** attachment writes.
+### Planes and texture coordinates
 
-Aligned rectangle pixels in the same clipped row can execute as a pair.
-Each pixel still applies its own exact D24 comparison and independently
-enables its color and depth writes. A passing pixel leaves its failing
-neighbor intact. The GPU retires the complete draw before the next list
-entry. Hosts keep the same rectangle records, scissor rules and fence
-sequence regardless of start parity or width.
+A plane is three words: the value at the strip's **corner 2** (the third
+point), the change per pixel in X and the change per pixel in Y. Apart from a
+depth value, each word is a scaled integer:
 
-For triangles, only textured modes may enable color keying. The CPU setup/encoder rejects
-untextured keying; the current raw RTL validator has a known gap and can ignore
-that invalid flag. Drivers must reject it instead of relying on accidental
-acceptance. Supported combinations are not an exhaustive proof of all possible
-state combinations.
+```text
+word = m << 4 | k        m: signed 28 bits, k: shift 0..11
+value = m * 16 * 2^k
+```
 
-Texture dimensions are powers of two in 1..1024; pitch is at least `2*width`
-and divisible by four. Base is four-byte aligned and the full `pitch*height`
-extent, including last-row padding, lies in the heap. Format is RGB565, stored
-little-endian. Nearest sampling uses floor before per-axis clamp/repeat. Raw
-color key comparison occurs before RGB expansion or modulation. Sprite source
-rectangles must fit the texture even when destination clipping removes pixels.
-A textured triangle needs its descriptor when color writes or keying require
-sampling. A depth-only triangle with both disabled may omit texture sampling
-and the descriptor even if a textured shade mode is selected. Sprites always
-require a compatible descriptor.
+With `Sx = 16*x + 8 - X2` and `Sy = 16*y + 8 - Y2`, the value at pixel `(x,y)`
+is `value + floor((gx*Sx + gy*Sy + 8) / 16)`, the same whichever tile computes
+it.
 
-### Vertex triangle records (kind 4): 64 bytes
+| Plane | Units |
+| --- | --- |
+| Depth gradients | D24 codes per pixel, 16 fractional bits (the value word is D24.8) |
+| `q`, normalized 1/W | scale `2^37` |
+| `U = u*q`, `V = v*q`, with `u`, `v` in texels | scale `2^27` |
 
-A vertex triangle is a flat-shaded triangle whose setup the GPU computes. The
-CPU still transforms, clips, projects and snaps the vertices to Q4, but it does
-not orient the winding, cull, compute edges or bounds, or prepare a depth
-plane. It sends 64 bytes instead of 320; the upload encoding compresses the
-zero tail.
+The largest W ratio within a triangle is 64. Scale q so that the corner values
+lie in `[1/128, 1/2]`; covered pixels must reconstruct q in `[1/256, 1]`.
+Texel coordinates must stay within ±32768 (±1024 in the reference setup).
+Because `U` and `V` of all corners scale with `q`, a flat 2D image can use a
+constant `q`.
 
-| Offset | Type / size | Meaning |
-| --- | --- | --- |
-| 0 | u32 | Kind 4 in bits 0..7, version 2 in bits 8..15, color write bit 16, depth test bit 17, depth write bit 18, and **cull negative area** bit 20. Bit 19 (key) and bits 21..31 zero. |
-| 4 | u32 | Depth function in bits 8..9 (0 LESS, 1 LEQUAL, 2 ALWAYS); all other bits zero. |
-| 8 | u32 | Constant RGB888 as in kinds 0..3; high byte zero. |
-| 12 | u32 × 3 | Vertex 0..2: Q4 X in bits 0..13 (0..16383), Q4 Y in bits 16..28 (0..8191); other bits zero. The viewport is X 0..10240, Y 0..7680; larger values form a right/bottom guard band. |
-| 24 | u32 × 3 | Vertex 0..2 depth: D24 code × 256 (eight fractional bits). |
-| 36 | u32 | Bounds X: `x0` in bits 0..10, `x1` in bits 16..26 (pixels, half-open); other bits zero. |
-| 40 | u32 | Bounds Y: `y0` in bits 0..10, `y1` in bits 16..26; other bits zero. |
-| 44 | 20 bytes | Reserved zero. |
+For corner depths and colors the GPU computes the gradients itself:
+`G = sign(N*area) * min(floor(|N|*4096/|area| + 1/2), 2^42-1)` with
+`Nx = D1*(Y2-Y0) - D2*(Y1-Y0)` and `Ny = D2*(X1-X0) - D1*(X2-X0)`, where
+`Di = Zi - Z0` and a color `c` enters as `c << 8`. The rounding is specified
+to the last bit, so software can reproduce every value.
 
-The bounds are the triangle's drawing rectangle. The GPU draws only covered
-pixels inside both the bounds and the viewport, so they act as a scissor.
-Normally they are the triangle's pixel-center bounds,
-`x0 = (minX+7)>>4`, `y0 = (minY+7)>>4`, `x1 = (maxX+8)>>4`, `y1 = (maxY+8)>>4`,
-which the CPU computes anyway to bin it. Shading is flat, without texture or
-color key. A record with any invalid field faults the pass with code 6.
+The GPU keeps depth to 42 bits, each color to 28, `q` to 40 and `U`, `V` to 45,
+and lets values wrap outside the triangle. A covered pixel lies between the
+corner values and is exact. A plane that does not match its own corners gives
+wrong values or, for `q`, `U` and `V`, a texture fault (code 6); it never
+causes an out-of-range memory access.
 
-For each tile reference the GPU computes, exactly as the reference function
-[`vertex_triangle_setup()`](../reference/src/setup.cpp) does:
-
-- **Orientation.** `area = (X1-X0)(Y2-Y0) - (Y1-Y0)(X2-X0)`. A zero area draws
-  nothing. A negative area draws nothing when bit 20 is set; otherwise the
-  triangle is drawn as if vertices 1 and 2 were exchanged. With Y pointing
-  down, a negative area is a counterclockwise screen winding.
-- **Edges.** The same top-left edges as a CPU-prepared kind-0 triangle, with
-  its bounds being the pixel-center bounds intersected with the record's
-  bounds and the viewport.
-- **Depth plane, in Q16 D24 codes.** With `Di = Zi - Z0`,
-  `Nx = D1(Y2-Y0) - D2(Y1-Y0)` and `Ny = D2(X1-X0) - D1(X2-X0)`, each gradient is
-  `G = sign(N*area) * min(floor(|N|*4096/|area| + 1/2), 2^42-1)` per pixel. A pixel
-  center `(x,y)` has depth
-  `Z0*256 + floor((SX*Gx + SY*Gy + 8)/16)`, with `SX = 16x+8-X0` and
-  `SY = 16y+8-Y0`. The value does not depend on which tile computes it.
-  Only depth slopes steeper than 2^26 codes per pixel saturate; that needs
-  a triangle narrower than about 1/4 pixel.
-
-The GPU forms each gradient with one radix-four divider that produces two
-quotient bits per step, with a single final rounding bit. When the first
-eight quotient bits are provably zero, it skips four two-bit steps and the
-initial saturation check. Gradient and seed values follow the equations
-above for every record. The record format and validation rules are unchanged.
-Hosts use the existing fence and fault status to observe completion because
-setup time varies with the depth gradients and tile coverage.
-
-A tile reference whose window cannot contain a covered pixel center is
-rejected without rasterizing. Listing a vertex triangle in every tile its
-bounds cover, clipped to the viewport, is therefore correct, but each
-rejected reference still costs its list entry, a record fetch and the start
-of setup. A diagonal sliver's bounds can cover the whole screen. A CPU can
-list it only in tiles that pass the same test: with edges
-`E = A*x + B*y + C` positive inside, from the Q4 vertices and the sign of the
-area, keep a tile when every edge, at the tile window's pixel center where
-that edge is largest, is not negative. The test is conservative, so it never
-drops a tile the GPU draws in. The NARM draw SDK does this for vertex
-triangles that span more than one tile. Use a prepared kind-0 record for a
-Gouraud or textured triangle.
-
-### Preparing triangle records
-
-For kind 0, the CPU transforms, clips, projects, snaps vertices to Q4,
-normalizes winding, computes edges/bounds and prepares the attribute planes.
-It also performs any lighting used to produce constant or vertex RGB values.
-A flat triangle can instead be a kind-4 vertex triangle (above). No
-vertex/index buffer or projection matrix command exists in this revision.
-
-For sample anchor `(x0,y0)` from the triangle's clipped bounds, each plane is
-`seed + (x-x0)*step_x + (y-y0)*step_y`. Depth is D24-code units with 16 fractional
-bits; RGB channel planes have 16 fractional bits; q has scale `2^37`; U=u*q and
-V=v*q have scale `2^27`. All stored values are signed 64-bit two's complement.
-The GPU advances enabled prepared planes from their original anchor in Y,
-then X. It can apply four same-axis steps in one clock when all enabled
-gradients for that axis fit signed 33 bits. Wider gradients keep their
-full signed 64-bit range and advance one step at a time. The GPU checks
-that the exact result at every consumed step fits signed 64 bits. A batch
-preserves that check because its steps move monotonically along one axis.
-An overflow during setup faults before the triangle can write an attachment.
-Keep the same prepared values and use the existing fence and fault protocol.
-
-Coverage uses unbiased edges at pixel centers and top-left inclusion.
-During rasterization, the GPU can combine horizontal steps for a proven
-uncovered span when pending fragments have drained and all enabled X
-gradients fit signed 33 bits. It preserves the edge and attribute values
-at the next candidate and checks overflow for every addition the original
-walk would have consumed. The existing row exit still discards its
-speculative X step. Kind-0 and kind-4 triangles use the same raster rule.
-Send the same 0.3 packets and record fields, and use the existing fence,
-status and abort sequence to observe completion or recover from a fault.
-
-The maximum W ratio is 64 in the current setup profile. Normalized vertex q
-is in `[1/128,1/2]`, and covered reconstructed q must be `[1/256,1]`.
-
-Use the complete equations, overflow checks and RNE rules in the
-[numeric contract](../docs/spec/rasterization.md). Do not invent coefficient
-scales from these short descriptions. The desktop
-[`setup_triangle()` implementation](../reference/src/setup.cpp) is an executable
-reference, not a ready-to-flash RP2350 driver: it uses host facilities including
-`__int128`, which typical 32-bit RP2350 GCC targets do not provide. An RP2350
-port needs suitable bounded/wide arithmetic or a validated equivalent setup.
-The fixed prepared triangle in section 9 avoids that portability requirement
-for an initial interface test.
-
-The MC10 Minecraft port (MPC-2350 `programs/mc10_narm`, Build 44) instead uses
-an approximate binary32 setup for its textured world triangles. This is a
-deliberate application choice, and its frames are not bit-identical to the
-reference oracle. Each clipped face is rotated to a canonical first vertex.
-Its gradients come once from its largest fan triangle, with depth cross
-products formed exactly in 64-bit integers. Depth seeds are extrapolated to
-`(x0,y0)` with the stored integer steps, so the plane reproduces the vertex
-value. q/U/V seeds use binary32. Against the exact plane through the same
-snapped vertices, its test measures at most 5.2 D24 codes and 0.0013 texel
-over random triangles, slivers included. The covered-q range and plane
-overflow bounds above still apply. MC10 also selects LEQUAL depth, which
-coplanar overlay faces need.
+The desktop [`setup_triangle()`](../reference/src/setup.cpp) computes `q`,
+`U` and `V` exactly and
+[`encode_record()`](../reference/src/hw_protocol.cpp) writes the words. It uses
+`__int128`, which 32-bit RP2350 compilers do not provide; the MPC-2350 draw SDK
+has its own version ([NARM GPU interface](#narm-gpu-interface)). Two triangles
+can share one record only if one plane fits all four corners, as for the two
+halves of a flat quad.
 
 ## 7. Frame sequence
 
@@ -1721,7 +1668,7 @@ sideband status, then query capabilities. A simple serialized frame is:
 
 ```text
 WRITE_HEAP(new, changed or missing asset ranges only)
-WRITE_HEAP(immutable primitive records)
+WRITE_HEAP(draw records)
 WRITE_HEAP(ordered reference lists, 300-entry table, pass descriptor)
 SUBMIT_PASS(descriptor address)
 FENCE(render token) -> wait for matching successful reply
@@ -1738,32 +1685,29 @@ texture uploads. For the two-frame showcase, `texture_upload_frames` is 1.
 Drivers that queue work must preserve sequence/epoch
 identity and physical buffer ownership.
 
-The fence is not required for ordering: commands execute in order, so later
-uploads cannot overwrite a pass's records before that pass finishes. A host
-can therefore build frame N+1 on the CPU while frame N renders, and present N
-only afterwards. With overlapped PRESENT, the next frame's uploads also go
-out right behind the PRESENT, without waiting for its reply. The MPC-2350
-NARM SDK does this in `gpu_draw_submit_frame()` (with
-`gpu_draw_prepare_frame`; used by `demo_3d_engine9`):
+The fence is not required for ordering: an unmarked upload cannot overwrite a
+pass's records before that pass finishes. To overlap the frames, keep two
+banks of records, lists, table and descriptor and use them in turn. Uploads
+for frame N+1 then run while frame N draws:
 
 ```text
-(CPU) build and bin frame N+1 in host memory   -- overlaps frame N rendering
-PRESENT(frame N's buffer, token)               -- do not wait for the reply
-WRITE_HEAP(frame N+1 records, lists, table, descriptor)
-                                               -- run during the vblank wait
-SUBMIT_PASS(descriptor address)                -- starts at frame N's swap
+SUBMIT_PASS(frame N, bank A)                   -- retires at once, keeps drawing
+PRESENT(frame N's buffer, token)               -- accepted; do not wait for the reply
+WRITE_HEAP(marked: frame N+1 records, lists, table, descriptor in bank B)
+                                               -- run while frame N draws
+SUBMIT_PASS(frame N+1, bank B)                 -- starts at frame N's swap
 (later) read the PRESENT reply                 -- before any other reply
 ```
 
 Frame N+1's pass targets the buffer that frame N's swap releases (the buffer
 displayed before it); the GPU holds it until the swap. Read the PRESENT reply
 before the next command that has a reply, because replies arrive in order.
-The uploads then cost no rendering time whenever the vertical-blank wait is
-longer than they are. The earlier sequence, a blocking PRESENT followed by
-the uploads, is still valid; its uploads run after the swap. Uploads sent
-while frame N's pass still runs wait in the queue: it holds only about two
-packet leases, so the host stalls on WREADY until the pass ends. The GPU
-does not process uploads concurrently with a pass.
+Overwrite bank A only after frame N's pass has ended, which its PRESENT reply
+proves. An upload of a texture or other asset that frame N might read must
+stay unmarked; it then waits for the pass. Two packet leases fit in the queue
+behind a waiting command, after which the host stalls on WREADY. A host that
+sends unmarked uploads and waits for each reply works as before, without the
+overlap.
 
 ## 8. COPY_RECT payload: 56 bytes
 
@@ -1859,7 +1803,7 @@ recovery procedure before reinitializing it. `gpu_init()` only initializes CPU
 state and must be used with a fresh/quiesced transport session, not to restart
 sequence numbers against a GPU that is still processing old commands.
 
-Its scratch layout reserves 3952 heap bytes for one record/pass. A real driver
+Its scratch layout reserves 3732 heap bytes for one record/pass. A real driver
 should replace this fixed allocation with its allocator. Call `gpu_submit_one`
 only after a prior fence has released this scratch range. It clears both
 attachments and bins one primitive; this is a small complete example, not an
@@ -1877,16 +1821,17 @@ enum {
     GPU_SUBMIT_PASS = 4, GPU_COPY_RECT = 5, GPU_FENCE = 6,
     GPU_PRESENT = 7, GPU_READ_MEMORY = 8,
     GPU_WIDTH = 640, GPU_HEIGHT = 480, GPU_TILES = 300,
-    GPU_RECORD_BYTES = 320, GPU_MAX_PAYLOAD = 1024, GPU_MAX_UPLOAD_DECODED = 956,
+    GPU_RECORD_BYTES = 100, GPU_MAX_PAYLOAD = 1024, GPU_MAX_UPLOAD_DECODED = 956,
     GPU_MAX_REPLY_PAYLOAD = 532
 };
 #define GPU_MEMORY_BYTES UINT32_C(0x800000)
 #define GPU_HEAP_BASE UINT32_C(0x258000)
 #define GPU_TABLE_ADDR GPU_HEAP_BASE
 #define GPU_RECORD_ADDR (GPU_TABLE_ADDR + UINT32_C(2400))
-#define GPU_REFS_ADDR (GPU_RECORD_ADDR + UINT32_C(320))
+#define GPU_REFS_ADDR (GPU_RECORD_ADDR + UINT32_C(100))
 #define GPU_PASS_ADDR (GPU_REFS_ADDR + UINT32_C(1200))
 #define GPU_TEXTURE_ADDR (GPU_PASS_ADDR + UINT32_C(32))
+#define GPU_UPLOAD_DURING_PASS (UINT32_C(1) << 31)
 
 typedef struct {
     void *user;
@@ -1904,6 +1849,7 @@ typedef struct {
     uint8_t payload[GPU_MAX_REPLY_PAYLOAD];
 } GpuReply;
 typedef struct { int32_t x0, y0, x1, y1; } GpuBounds;
+typedef struct { uint8_t bytes[GPU_RECORD_BYTES]; uint32_t length; } GpuRecord;
 
 void gpu_put16(uint8_t *p, uint16_t value) {
     p[0] = (uint8_t)value; p[1] = (uint8_t)(value >> 8);
@@ -1911,11 +1857,6 @@ void gpu_put16(uint8_t *p, uint16_t value) {
 void gpu_put32(uint8_t *p, uint32_t value) {
     unsigned i;
     for (i = 0; i < 4; ++i) p[i] = (uint8_t)(value >> (8 * i));
-}
-void gpu_put64(uint8_t *p, int64_t value) {
-    uint64_t bits = (uint64_t)value;
-    unsigned i;
-    for (i = 0; i < 8; ++i) p[i] = (uint8_t)(bits >> (8 * i));
 }
 uint32_t gpu_get32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
@@ -1955,7 +1896,7 @@ bool gpu_send(Gpu *g, uint16_t opcode, const uint8_t *payload,
         g->next_sequence == UINT32_MAX) return false;
     seq = g->next_sequence++; /* Reserve the final value for planned recovery. */
     gpu_put32(header, UINT32_C(0x5550474e));
-    header[4] = 0; header[5] = 3;
+    header[4] = 0; header[5] = 4;
     gpu_put16(header + 6, opcode); gpu_put32(header + 8, length);
     gpu_put32(header + 12, seq);
     for (i = 0; i < 16; ++i)
@@ -1973,7 +1914,7 @@ bool gpu_reply(Gpu *g, uint16_t opcode, uint32_t sequence,
         !gpu_read_bytes(g, header, 16)) return false;
     length = gpu_get32(header + 8);
     returned_opcode = (uint16_t)((uint16_t)header[6] | ((uint16_t)header[7] << 8));
-    if (gpu_get32(header) != UINT32_C(0x5550474e) || header[4] != 0 || header[5] != 3 ||
+    if (gpu_get32(header) != UINT32_C(0x5550474e) || header[4] != 0 || header[5] != 4 ||
         returned_opcode != (uint16_t)(opcode | UINT16_C(0x8000)) ||
         gpu_get32(header + 12) != sequence || length != 12 + extra_bytes)
         return gpu_fail(g);
@@ -2002,7 +1943,7 @@ bool gpu_start_session(Gpu *g, GpuTransport transport, unsigned max_polls,
         if (status[1] & 1) {
             g->epoch = gpu_get32(status + 2);
             if (!g->epoch || !gpu_query(g, GPU_GET_CAPS, caps)) return false;
-            return caps[0] == 0 && caps[1] == 3 && caps[2] == 8 && caps[3] == 32 &&
+            return caps[0] == 0 && caps[1] == 4 && caps[2] == 8 && caps[3] == 32 &&
                    gpu_get32(caps + 4) == GPU_MEMORY_BYTES &&
                    gpu_get32(caps + 8) == GPU_HEAP_BASE &&
                    gpu_get32(caps + 12) == GPU_MAX_PAYLOAD &&
@@ -2011,14 +1952,17 @@ bool gpu_start_session(Gpu *g, GpuTransport transport, unsigned max_polls,
     }
     return false;
 }
-bool gpu_upload(Gpu *g, uint32_t address, const uint8_t *data, uint32_t length) {
+/* mark is 0, or GPU_UPLOAD_DURING_PASS to promise that no running pass reads
+ * the written bytes; such an upload does not wait for that pass. */
+bool gpu_upload_marked(Gpu *g, uint32_t address, const uint8_t *data, uint32_t length,
+                       uint32_t mark) {
     uint8_t payload[GPU_MAX_PAYLOAD];
     uint32_t cursor = 0, sequence;
     if (!gpu_heap_range(address, length) || (length && !data)) return false;
     while (cursor < length) {
         uint32_t chunk = length - cursor, source = 0, payload_bytes = 8;
         if (chunk > GPU_MAX_UPLOAD_DECODED) chunk = GPU_MAX_UPLOAD_DECODED;
-        gpu_put32(payload, address + cursor); gpu_put32(payload + 4, chunk);
+        gpu_put32(payload, address + cursor); gpu_put32(payload + 4, chunk | mark);
         while (source < chunk) {
             uint32_t descriptor = payload_bytes++, slot;
             payload[descriptor] = 0;
@@ -2045,6 +1989,9 @@ bool gpu_upload(Gpu *g, uint32_t address, const uint8_t *data, uint32_t length) 
     }
     return true; /* A zero-length CPU upload emits no packet. */
 }
+bool gpu_upload(Gpu *g, uint32_t address, const uint8_t *data, uint32_t length) {
+    return gpu_upload_marked(g, address, data, length, 0);
+}
 bool gpu_fence(Gpu *g, uint32_t token) {
     uint8_t payload[4]; uint32_t sequence; GpuReply reply;
     gpu_put32(payload, token);
@@ -2070,97 +2017,86 @@ bool gpu_read_memory(Gpu *g, uint32_t address, uint32_t length,
         return gpu_fail(g);
     memcpy(data, reply.payload + 20, length); return true;
 }
-void gpu_put_bounds(uint8_t *p, GpuBounds bounds) {
-    gpu_put32(p, (uint32_t)bounds.x0); gpu_put32(p + 4, (uint32_t)bounds.y0);
-    gpu_put32(p + 8, (uint32_t)bounds.x1); gpu_put32(p + 12, (uint32_t)bounds.y1);
+void gpu_word(GpuRecord *record, uint32_t value) {
+    gpu_put32(record->bytes + record->length, value); record->length += 4;
 }
-void gpu_record_base(uint8_t record[320], uint32_t kind, uint32_t flags) {
-    GpuBounds viewport = {0, 0, 640, 480};
-    memset(record, 0, 320);
-    gpu_put32(record, kind | UINT32_C(0x200) | (flags << 16));
-    gpu_put_bounds(record + 16, viewport);
+/* Q4 point: x and y in 0..16375. Bits 14, 15, 30 and 31 are spare. */
+uint32_t gpu_point(int32_t x, int32_t y) { return (uint32_t)x | ((uint32_t)y << 16); }
+int32_t gpu_clamp(int32_t value, int32_t high) {
+    return value < 0 ? 0 : (value > high ? high : value);
 }
-void gpu_make_rect(uint8_t record[320], GpuBounds bounds, uint32_t rgb888) {
-    gpu_record_base(record, 1, 1); /* color write; no depth test/write or key */
-    gpu_put32(record + 8, rgb888 & UINT32_C(0xffffff));
-    gpu_put_bounds(record + 32, bounds);
+void gpu_make_rect(GpuRecord *record, GpuBounds bounds, uint32_t rgb888) {
+    record->length = 0;
+    gpu_word(record, (UINT32_C(1) << 24) | (rgb888 & UINT32_C(0xffffff)));
+    gpu_word(record, (UINT32_C(1) << 14) | /* color write; no depth test/write */
+                     gpu_point(16 * gpu_clamp(bounds.x0, 640), 16 * gpu_clamp(bounds.y0, 480)));
+    gpu_word(record, gpu_point(16 * gpu_clamp(bounds.x1, 640), 16 * gpu_clamp(bounds.y1, 480)));
 }
-void gpu_make_example_triangle(uint8_t record[320]) {
-    const int32_t vertex[6] = {0, 0, 256, 0, 0, 256}; /* Q4: (0,0),(16,0),(0,16) */
-    const int32_t edges[3][4] = {{0, 256, 0, 1}, {-256, -256, 65536, 0}, {256, 0, 0, 1}};
-    GpuBounds bounds = {0, 0, 16, 16};
-    unsigned i, j;
-    gpu_record_base(record, 0, 7); /* color+depth test+depth write, LESS, FLAT */
-    gpu_put32(record + 8, UINT32_C(0x2040ff));
-    gpu_put_bounds(record + 32, bounds);
-    for (i = 0; i < 6; ++i) gpu_put32(record + 80 + 4 * i, (uint32_t)vertex[i]);
-    for (i = 0; i < 3; ++i) for (j = 0; j < 4; ++j)
-        gpu_put32(record + 104 + 16 * i + 4 * j, (uint32_t)edges[i][j]);
-    gpu_put64(record + 152, INT64_C(0x4000000000)); /* Constant D24 0x400000, Q16. */
-}
-/* Kind-4 vertex triangle: the GPU orients, culls and sets it up. x/y are Q4
- * (0..16383, 0..8191; the viewport is 0..10240 x 0..7680), z is D24 * 256.
- * Records its pixel-center bounds and returns them, clipped, for binning. */
-bool gpu_make_vertex_triangle(uint8_t record[320], const int32_t x[3], const int32_t y[3],
-                              const uint32_t z[3], uint32_t flags, uint32_t rgb888,
-                              bool cull, GpuBounds *bounds) {
+/* Flat triangle with a depth per corner. x/y are Q4 (the viewport is
+ * 0..10240 x 0..7680), z is D24 * 256. Writes color and depth where
+ * z is LESS. Returns the pixel bounds, clipped, for binning. */
+bool gpu_make_triangle(GpuRecord *record, const int32_t x[3], const int32_t y[3],
+                       const uint32_t z[3], uint32_t rgb888, bool cull, GpuBounds *bounds) {
     int32_t min_x = x[0], max_x = x[0], min_y = y[0], max_y = y[0];
     unsigned i;
     for (i = 0; i < 3; ++i) {
-        if (x[i] < 0 || x[i] > 16383 || y[i] < 0 || y[i] > 8191) return false;
+        if (x[i] < 0 || x[i] > 16375 || y[i] < 0 || y[i] > 16375) return false;
         if (x[i] < min_x) min_x = x[i];
         if (x[i] > max_x) max_x = x[i];
         if (y[i] < min_y) min_y = y[i];
         if (y[i] > max_y) max_y = y[i];
     }
-    memset(record, 0, 320); /* The GPU reads only the first 64 bytes. */
-    gpu_put32(record, 4u | UINT32_C(0x200) | ((flags & 7u) << 16) | (cull ? UINT32_C(1) << 20 : 0u));
-    gpu_put32(record + 8, rgb888 & UINT32_C(0xffffff));
-    for (i = 0; i < 3; ++i) {
-        gpu_put32(record + 12 + 4 * i, (uint32_t)x[i] | ((uint32_t)y[i] << 16));
-        gpu_put32(record + 24 + 4 * i, z[i]);
-    }
-    bounds->x0 = (min_x + 7) >> 4; bounds->y0 = (min_y + 7) >> 4;
-    bounds->x1 = (max_x + 8) >> 4; bounds->y1 = (max_y + 8) >> 4;
-    gpu_put32(record + 36, (uint32_t)bounds->x0 | ((uint32_t)bounds->x1 << 16));
-    gpu_put32(record + 40, (uint32_t)bounds->y0 | ((uint32_t)bounds->y1 << 16));
-    if (bounds->x1 > 640) bounds->x1 = 640;
-    if (bounds->y1 > 480) bounds->y1 = 480;
+    record->length = 0;
+    gpu_word(record, (UINT32_C(1) << 31) | (rgb888 & UINT32_C(0xffffff)));
+    gpu_word(record, gpu_point(x[0], y[0]) | (UINT32_C(1) << 14) | (UINT32_C(1) << 15) |
+                     (UINT32_C(1) << 30));
+    gpu_word(record, gpu_point(x[1], y[1]) | (cull ? UINT32_C(1) << 30 : 0u));
+    gpu_word(record, gpu_point(x[2], y[2]));
+    for (i = 0; i < 3; ++i) gpu_word(record, z[i]);
+    bounds->x0 = gpu_clamp((min_x + 7) >> 4, 640); bounds->y0 = gpu_clamp((min_y + 7) >> 4, 480);
+    bounds->x1 = gpu_clamp((max_x + 8) >> 4, 640); bounds->y1 = gpu_clamp((max_y + 8) >> 4, 480);
     return true;
 }
-bool gpu_make_sprite(uint8_t record[320], GpuBounds bounds, int32_t source_x,
+bool gpu_make_sprite(GpuRecord *record, GpuBounds bounds, int32_t source_x,
                      int32_t source_y, uint32_t base, uint32_t width,
                      uint32_t height, uint32_t pitch, bool key_on, uint16_t key) {
     int64_t draw_width = (int64_t)bounds.x1 - bounds.x0;
     int64_t draw_height = (int64_t)bounds.y1 - bounds.y0;
+    uint32_t log_width = 0, log_height = 0;
     if (!width || !height || width > 1024 || height > 1024 ||
         (width & (width - 1)) || (height & (height - 1)) ||
-        (base & 3) || (pitch & 3) || pitch < width * 2 ||
+        (base & 3) || (pitch & 3) || pitch < width * 2 || pitch > UINT32_C(0x3fffc) ||
         (uint64_t)base + (uint64_t)pitch * height > GPU_MEMORY_BYTES || base < GPU_HEAP_BASE ||
         source_x < 0 || source_y < 0 || draw_width < 0 || draw_height < 0 ||
         (draw_width && draw_height &&
          ((int64_t)source_x + draw_width > width || (int64_t)source_y + draw_height > height)))
         return false;
-    gpu_record_base(record, 3, 1u | (key_on ? 8u : 0u));
-    gpu_put32(record + 4, 2u | (1u << 18)); /* REPLACE + descriptor present */
-    gpu_put32(record + 12, key_on ? key : 0);
-    gpu_put_bounds(record + 32, bounds);
-    gpu_put32(record + 48, base); gpu_put32(record + 52, width);
-    gpu_put32(record + 56, height); gpu_put32(record + 60, pitch);
-    gpu_put32(record + 68, (uint32_t)source_x); gpu_put32(record + 72, (uint32_t)source_y);
+    while ((UINT32_C(1) << log_width) < width) ++log_width;
+    while ((UINT32_C(1) << log_height) < height) ++log_height;
+    /* Corners are unsigned: cut what lies left of or above the screen. */
+    if (bounds.x0 < 0) { source_x -= bounds.x0; bounds.x0 = 0; }
+    if (bounds.y0 < 0) { source_y -= bounds.y0; bounds.y0 = 0; }
+    if (bounds.x1 > 640) bounds.x1 = 640;
+    if (bounds.y1 > 480) bounds.y1 = 480;
+    if (bounds.x0 >= bounds.x1 || bounds.y0 >= bounds.y1) /* Draws nothing. */
+        source_x = source_y = bounds.x0 = bounds.y0 = bounds.x1 = bounds.y1 = 0;
+    record->length = 0;
+    /* Sprite, textured, white (unmodulated), with a key/pitch word. */
+    gpu_word(record, (UINT32_C(3) << 24) | (UINT32_C(3) << 27) | UINT32_C(0xffffff));
+    gpu_word(record, (base >> 2) | (log_width << 21) | (log_height << 25));
+    gpu_word(record, (key_on ? (uint32_t)key : 0u) | ((pitch >> 2) << 16));
+    gpu_word(record, gpu_point(16 * source_x, 16 * source_y) | (UINT32_C(1) << 14) |
+                     (key_on ? UINT32_C(1) << 31 : 0u));
+    gpu_word(record, gpu_point(16 * bounds.x0, 16 * bounds.y0));
+    gpu_word(record, gpu_point(16 * bounds.x1, 16 * bounds.y1));
     return true;
 }
-uint32_t gpu_record_size(uint8_t kind) {
-    switch (kind) {
-    case 0: return GPU_RECORD_BYTES;
-    case 1: case 3: return 80;
-    case 2: return 88;
-    case 4: return 64;
-    default: return 0;
-    }
+/* A tile-list entry: record address plus record length in words. */
+uint32_t gpu_reference(uint32_t record_address, uint32_t record_bytes) {
+    return record_address | ((record_bytes / 4) << 24);
 }
 bool gpu_submit_one(Gpu *g, uint32_t target, uint16_t clear565,
-                    const uint8_t *record, GpuBounds bounds) {
+                    const GpuRecord *record, GpuBounds bounds) {
     uint8_t table[2400] = {0}, refs[1200] = {0}, descriptor[32] = {0}, payload[4];
     int32_t x0 = bounds.x0 < 0 ? 0 : bounds.x0, y0 = bounds.y0 < 0 ? 0 : bounds.y0;
     int32_t x1 = bounds.x1 > 640 ? 640 : bounds.x1, y1 = bounds.y1 > 480 ? 480 : bounds.y1;
@@ -2168,13 +2104,12 @@ bool gpu_submit_one(Gpu *g, uint32_t target, uint16_t clear565,
     if (target > 1) return false;
     if (record) {
         int32_t tx, ty;
-        uint32_t record_size = gpu_record_size(record[0]);
-        if (!record_size || record[1] != 2 ||
-            !gpu_upload(g, GPU_RECORD_ADDR, record, record_size)) return false;
+        if (record->length < 12 || record->length > GPU_RECORD_BYTES ||
+            !gpu_upload(g, GPU_RECORD_ADDR, record->bytes, record->length)) return false;
         if (x0 < x1 && y0 < y1) for (ty = y0 / 32; ty <= (y1 - 1) / 32; ++ty)
             for (tx = x0 / 32; tx <= (x1 - 1) / 32; ++tx) {
                 uint32_t tile = (uint32_t)ty * 20u + (uint32_t)tx;
-                gpu_put32(refs + 4 * tile, GPU_RECORD_ADDR);
+                gpu_put32(refs + 4 * tile, gpu_reference(GPU_RECORD_ADDR, record->length));
                 gpu_put32(table + 8 * tile, GPU_REFS_ADDR + 4 * tile);
                 gpu_put32(table + 8 * tile + 4, 1);
             }
@@ -2189,12 +2124,6 @@ bool gpu_submit_one(Gpu *g, uint32_t target, uint16_t clear565,
     gpu_put32(payload, GPU_PASS_ADDR);
     return gpu_send(g, GPU_SUBMIT_PASS, payload, 4, &sequence);
 }
-bool gpu_patch_bounds(Gpu *g, uint32_t record_address, GpuBounds bounds) {
-    uint8_t bytes[16];
-    if ((record_address & 3) || !gpu_heap_range(record_address, 80)) return false;
-    gpu_put_bounds(bytes, bounds);
-    return gpu_upload(g, record_address + 32, bytes, sizeof(bytes));
-}
 ```
 <!-- gpu-control-c99:end -->
 
@@ -2207,7 +2136,8 @@ quiesced. A real firmware HAL must also implement reset/abort and timeouts.
 ```c
 /* Inside the caller's application, with a supplied GpuTransport transport: */
 Gpu gpu;
-uint8_t caps[64], status[64], record[320];
+uint8_t caps[64], status[64];
+GpuRecord record;
 GpuBounds bounds = {40, 60, 160, 120};
 uint32_t target;
 
@@ -2223,32 +2153,24 @@ if (!gpu_submit_one(&gpu, target, 0x001f, NULL, bounds) ||
 target = 1u - target;
 
 /* Flat orange rectangle over a cleared black background. */
-gpu_make_rect(record, bounds, 0x0080ff); /* R=255, G=128, B=0. */
-if (!gpu_submit_one(&gpu, target, 0, record, bounds) ||
+gpu_make_rect(&record, bounds, 0x0080ff); /* R=255, G=128, B=0. */
+if (!gpu_submit_one(&gpu, target, 0, &record, bounds) ||
     !gpu_fence(&gpu, 102) || !gpu_present(&gpu, target, 103)) return false;
 target = 1u - target;
 
-/* A concrete prepared triangle, requiring no floating-point setup library. */
-gpu_make_example_triangle(record);
-bounds.x0 = 0; bounds.y0 = 0; bounds.x1 = 16; bounds.y1 = 16;
-if (!gpu_submit_one(&gpu, target, 0, record, bounds) ||
-    !gpu_fence(&gpu, 104) || !gpu_present(&gpu, target, 105)) return false;
+/* A triangle needs only its snapped corners and depths. */
+{
+    const int32_t x[3] = {1600, 6400, 1600}, y[3] = {1600, 1600, 4800}; /* Q4 */
+    const uint32_t z[3] = {UINT32_C(0x40000000), UINT32_C(0x40000000), UINT32_C(0x80000000)};
+    if (!gpu_make_triangle(&record, x, y, z, 0x40ff20, true, &bounds) ||
+        !gpu_submit_one(&gpu, target, 0, &record, bounds) ||
+        !gpu_fence(&gpu, 104) || !gpu_present(&gpu, target, 105)) return false;
+}
 target = 1u - target;
 ```
 
-A vertex triangle needs only its snapped vertices and depths:
-
-```c
-const int32_t vx[3] = {1600, 6400, 1600}, vy[3] = {1600, 1600, 4800}; /* Q4 */
-const uint32_t vz[3] = {UINT32_C(0x40000000), UINT32_C(0x40000000), UINT32_C(0x80000000)};
-if (!gpu_make_vertex_triangle(record, vx, vy, vz, 7, 0x40ff20, true, &bounds) ||
-    !gpu_submit_one(&gpu, target, 0, record, bounds) ||
-    !gpu_fence(&gpu, 110) || !gpu_present(&gpu, target, 111)) return false;
-target = 1u - target;
-```
-
-Its signed area is positive, so the cull bit keeps it; reversing two vertices
-would cull it.
+The signed area is positive, so the cull bit keeps this triangle; reversing
+two corners would cull it.
 
 For a keyed sprite, upload a 4×4 RGB565 bitmap once, then reuse its heap address:
 
@@ -2258,8 +2180,8 @@ unsigned i;
 GpuBounds sprite_bounds = {100, 80, 104, 84};
 for (i = 0; i < 16; ++i) gpu_put16(pixels + 2 * i, (i & 1) ? 0x07e0 : 0xf81f);
 if (!gpu_upload(&gpu, GPU_TEXTURE_ADDR, pixels, sizeof(pixels)) ||
-    !gpu_make_sprite(record, sprite_bounds, 0, 0, GPU_TEXTURE_ADDR, 4, 4, 8, true, 0xf81f) ||
-    !gpu_submit_one(&gpu, target, 0, record, sprite_bounds) ||
+    !gpu_make_sprite(&record, sprite_bounds, 0, 0, GPU_TEXTURE_ADDR, 4, 4, 8, true, 0xf81f) ||
+    !gpu_submit_one(&gpu, target, 0, &record, sprite_bounds) ||
     !gpu_fence(&gpu, 106) || !gpu_present(&gpu, target, 107)) return false;
 target = 1u - target;
 ```
@@ -2267,7 +2189,7 @@ target = 1u - target;
 These snippets continue the same application, toggling `target` after each
 successful presentation so it identifies the currently writable physical buffer.
 The magenta key texels preserve the cleared background. The sprite is raw
-replacement with depth disabled; it does not require new triangle setup.
+replacement with depth disabled.
 
 A framebuffer copy uses a zero-initialized 56-byte payload. Continuing after
 the successful sprite presentation above, this copies a 64×64 region from the
@@ -2289,15 +2211,12 @@ target = 1u - target;
 
 ### Moving a sprite
 
-There is no sprite-position register or persistent sprite overlay. After the
-prior pass's fence, a driver may use `gpu_patch_bounds()` to update the four
-destination coordinates, then update affected tile-table/list references and
-submit a new pass. Keep width/height fixed for a pure move, preserve source
-origin, and recheck source extent. Crossing a 32×32 tile boundary can require
-different references. A bounds patch alone neither redraws nor presents.
-This destination-bounds helper is suitable for rectangles and sprites. Moving
-a triangle also changes its vertices, edges and attribute-plane setup; patching
-only its bounds does not move its geometry.
+There is no sprite-position register or persistent sprite overlay. A moved
+sprite is a new 24-byte record: after the prior pass's fence, rebuild it with
+the new corners, upload it again, update the affected tile lists and submit a
+new pass. Crossing a 32×32 tile boundary can require different references, and
+the upload alone neither redraws nor presents. The corners' spare bits hold
+drawing state, so rewrite the record rather than patching coordinates.
 
 For the small example, rebuild `record` with a new destination and call
 `gpu_submit_one()` again: it regenerates the bins and clears the background,
@@ -2311,8 +2230,8 @@ patched while the GPU is still using them.
 
 The examples are packet/control code and small CPU-built records. They do not
 provide an RP2350 GPIO/PIO program, electrical timing closure, a complete
-allocator, a scene engine, a triangle setup port, or retained hardware sprites.
-The MPC-2350 NARM draw SDK provides an RP2350 triangle setup and transformed
+allocator, a scene engine, texture-plane preparation, or retained hardware sprites.
+The MPC-2350 NARM draw SDK provides texture planes and transformed
 sprites for that platform ([NARM GPU interface](#narm-gpu-interface)).
 The repository's desktop host compiler is available in
 [`protocol.hpp`](../reference/include/nano_gpu/hw/protocol.hpp) and
@@ -2333,8 +2252,10 @@ it is not a Verilator RTL-equivalence result or a board timing measurement.
   publication, capacities, sideband reads and parser faults.
 - [`nano_gpu_core.sv`](../rtl/gpu/nano_gpu_core.sv): implemented commands,
   payload checks, capability/status bytes, sequencing, replies and recovery.
-- [`nano_tile_renderer.sv`](../rtl/gpu/nano_tile_renderer.sv): primitive fields,
-  supported modes and hardware-side record checks.
+- [`nano_record_setup.sv`](../rtl/gpu/nano_record_setup.sv): record fields,
+  hardware-side record checks and derived edges and planes.
+- [`nano_tile_renderer.sv`](../rtl/gpu/nano_tile_renderer.sv): coverage,
+  drawing modes and attachment writes.
 - [`protocol.hpp`](../reference/include/nano_gpu/hw/protocol.hpp) and its encoder:
   desktop serialization and validation reference.
 - [GPU_ARCHITECTURE.md](GPU_ARCHITECTURE.md): supported feature set, memory and

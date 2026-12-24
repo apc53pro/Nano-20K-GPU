@@ -265,7 +265,7 @@ TexturedFragmentPipeline::Result TexturedFragmentPipeline::tick(const Input& inp
             throw std::out_of_range("textured fragment exceeds tile address or D24 width");
         const auto slot = static_cast<std::uint8_t>(p.tail);
         result.accepted = true; result.accepted_slot = slot;
-        const bool modulation = !input.sprite && p.state.color_write &&
+        const bool modulation = p.state.color_write &&
             (p.state.shade == ShadeMode::TextureFlatModulate || p.state.shade == ShadeMode::TextureGouraudModulate);
         const auto factor = modulation ? input.factor : Color{255, 255, 255};
         const std::array<std::uint16_t, 5> words{{input.address, static_cast<std::uint16_t>(input.depth),

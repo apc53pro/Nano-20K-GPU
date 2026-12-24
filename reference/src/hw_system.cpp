@@ -18,14 +18,14 @@ namespace nano_gpu::hw {
 namespace {
 
 // The shared reader has two actual SDPB banks, striped low/high16. Incoming
-// slot words are clocked into RAM and the already allocated 320-byte decoded
+// slot words are clocked into RAM and the already allocated 100-byte decoded
 // field registers on the same edge. Consecutive synchronous slot reads overlap
 // capture of the previous word. Typed decoders only interpret established
 // registers; diagnostic READ_MEMORY replies stream out of RAM instead.
 struct Reader {
     enum class State { Idle, Request, Wait, ReadCapture, Done } state = State::Idle;
     std::array<Sdp1kx16, 2> ram;
-    std::array<std::uint8_t, primitive_record_bytes> fields{};
+    std::array<std::uint8_t, maximum_record_bytes> fields{};
     MemoryClient client = MemoryClient::Command;
     std::uint32_t address = 0, burst_address = 0;
     unsigned length = 0, copied = 0, word = 0, response_words = 0;
@@ -47,13 +47,6 @@ struct Reader {
         decode_fields = decode; state = State::Request;
     }
     bool done() const { return state == State::Done; }
-    // Continue a completed decoded read to a longer length, keeping its fields.
-    void extend(unsigned count) {
-        if (!done() || !decode_fields || count <= length || count > fields.size() ||
-            static_cast<std::uint64_t>(address) + count > memory_bytes)
-            throw std::out_of_range("bounded system read extension outside SDRAM");
-        length = count; state = State::Request;
-    }
     void tick(SdramController& memory) {
         switch (state) {
         case State::Idle: case State::Done: ports(); break;
@@ -285,17 +278,12 @@ struct SystemModel::Impl {
     // The current primitive lives in the tile command registers. This same
     // reader RAM/field bank holds one upcoming record while it draws.
     enum class Prefetch { Idle, Reference, Record, Ready } prefetch = Prefetch::Idle;
-    std::uint32_t prefetch_record = 0;
+    std::uint32_t prefetch_reference = 0;
     bool prefetch_invalid = false;
-    // Every record starts with 64 bytes; its kind selects the exact remaining
-    // extent. The invalid range size is kept for the deferred fault.
-    std::size_t prefetch_invalid_bytes = vertex_triangle_record_bytes;
-    std::uint32_t current_record = 0;
-    bool record_extended = false;
-    bool range_ok(std::uint32_t address, std::size_t bytes) const {
-        return (address & 3u) == 0 && address >= heap_base &&
-               static_cast<std::uint64_t>(address) + bytes <= memory_bytes;
-    }
+    // The record being drawn; a strip draws its two triangles in turn.
+    DecodedRecord record;
+    std::size_t record_part = 0;
+    bool record_part_waiting = false;
     Writer writer;
     HostPassCompiler compiler; // CPU driver storage, not FPGA resources.
     bool driver_program_pending = false; // CPU driver ownership, not a device bit.
@@ -416,7 +404,7 @@ struct SystemModel::Impl {
         std::array<std::uint8_t, 64> bytes{};
         bytes[0] = protocol_major; bytes[1] = protocol_minor; bytes[2] = 8; bytes[3] = 32;
         put(bytes, 4, memory_bytes); put(bytes, 8, heap_base);
-        put(bytes, 12, maximum_packet_payload); put(bytes, 16, primitive_record_bytes);
+        put(bytes, 12, maximum_packet_payload); put(bytes, 16, maximum_record_bytes);
         put(bytes, 20, maximum_pass_references); put(bytes, 24, configuration.memory.core_hz);
         put(bytes, 28, configuration.host.clock_divider); put(bytes, 32, configuration.scanout.pixel_divider);
         put(bytes, 36, configuration.host.rx_fifo_capacity); put(bytes, 40, configuration.host.command_fifo_capacity);
@@ -550,7 +538,9 @@ struct SystemModel::Impl {
             const auto value = status(); make_reply(0, {value.begin(), value.end()}); break;
         }
         case Opcode::WriteHeap: {
-            const auto address = get(captured, 0), length = get(captured, 4);
+            // This model runs commands strictly in order, so the overlap mark
+            // (bit 31) is accepted but saves no time here.
+            const auto address = get(captured, 0), length = get(captured, 4) & 0x7fffffffu;
             if (length == 0 || length > maximum_upload_decoded_bytes)
                 throw std::invalid_argument("WRITE_HEAP data length");
             validate_heap_range(address, length, 1);
@@ -602,9 +592,16 @@ struct SystemModel::Impl {
     void fetch_reference() {
         reader.start(bin.address + reference_index * 4, 4, MemoryClient::Command); state = State::Reference;
     }
+    // Starts the current part of the record, or an empty draw if none is left.
+    void begin_record_part() {
+        static const Primitive nothing = Rect{{0, 0, 0, 0}, overlay_state(), 0};
+        tile.begin_external(record_part < record.primitives.size() ? record.primitives[record_part] : nothing,
+                            origin(), record.texture, memory);
+    }
     void begin_record_draw() {
-        const auto decoded = decode_primitive(reader.view());
-        tile.begin_external(decoded.primitive, origin(), decoded.texture, memory);
+        record = decode_record(reader.view()); record_part = 0;
+        record_part_waiting = false;
+        begin_record_part();
         state = State::Draw;
         prefetch = Prefetch::Idle; prefetch_invalid = false;
         if (reference_index + 1 < bin.count) {
@@ -612,33 +609,24 @@ struct SystemModel::Impl {
             prefetch = Prefetch::Reference;
         }
     }
+    void start_record(std::uint32_t reference) {
+        const auto target = decode_reference(reference);
+        reader.start(target.address, 4 * target.words, MemoryClient::Command);
+    }
     void advance_prefetch() {
         if (prefetch == Prefetch::Idle || prefetch == Prefetch::Ready) return;
         const bool completed = reader.done();
         reader.tick(memory);
         if (!completed) return;
         if (prefetch == Prefetch::Reference) {
-            prefetch_record = read_u32(reader.view(), 0);
+            prefetch_reference = read_u32(reader.view(), 0);
             totals.fetched_bin_bytes += 4;
             // Defer malformed-reference faults until the current draw drains,
             // without issuing an invalid speculative memory request.
-            prefetch_invalid = !range_ok(prefetch_record, vertex_triangle_record_bytes);
-            prefetch_invalid_bytes = vertex_triangle_record_bytes;
-            record_extended = false;
-            if (prefetch_invalid) prefetch = Prefetch::Ready;
-            else {
-                reader.start(prefetch_record, vertex_triangle_record_bytes, MemoryClient::Command);
-                prefetch = Prefetch::Record;
-            }
-        } else if (!record_extended && record_bytes_for_kind(read_u32(reader.view(), 0)) > vertex_triangle_record_bytes) {
-            record_extended = true;
-            const auto bytes = record_bytes_for_kind(read_u32(reader.view(), 0));
-            if (!range_ok(prefetch_record, bytes)) {
-                prefetch_invalid = true; prefetch_invalid_bytes = bytes;
-                prefetch = Prefetch::Ready;
-            } else reader.extend(static_cast<unsigned>(bytes));
+            try { start_record(prefetch_reference); prefetch = Prefetch::Record; }
+            catch (const std::exception&) { prefetch_invalid = true; prefetch = Prefetch::Ready; }
         } else {
-            totals.fetched_record_bytes += record_bytes_for_kind(read_u32(reader.view(), 0));
+            totals.fetched_record_bytes += reader.length;
             ++totals.prefetched_records;
             prefetch = Prefetch::Ready;
         }
@@ -870,11 +858,8 @@ struct SystemModel::Impl {
             const bool completed = reader.done();
             reader.tick(memory);
             if (completed) {
-                const auto record = read_u32(reader.view(), 0);
-                validate_heap_range(record, vertex_triangle_record_bytes);
                 totals.fetched_bin_bytes += 4;
-                current_record = record; record_extended = false;
-                reader.start(record, vertex_triangle_record_bytes, MemoryClient::Command); state = State::Record;
+                start_record(read_u32(reader.view(), 0)); state = State::Record;
             }
             break;
         }
@@ -882,14 +867,7 @@ struct SystemModel::Impl {
             const bool completed = reader.done();
             reader.tick(memory);
             if (completed) {
-                if (!record_extended && record_bytes_for_kind(read_u32(reader.view(), 0)) > vertex_triangle_record_bytes) {
-                    record_extended = true;
-                    const auto bytes = record_bytes_for_kind(read_u32(reader.view(), 0));
-                    validate_heap_range(current_record, bytes);
-                    reader.extend(static_cast<unsigned>(bytes));
-                    break;
-                }
-                totals.fetched_record_bytes += record_bytes_for_kind(read_u32(reader.view(), 0));
+                totals.fetched_record_bytes += reader.length;
                 begin_record_draw();
             }
             break;
@@ -897,7 +875,7 @@ struct SystemModel::Impl {
         case State::Prefetched:
             advance_prefetch();
             if (prefetch == Prefetch::Ready) {
-                if (prefetch_invalid) validate_heap_range(prefetch_record, prefetch_invalid_bytes);
+                if (prefetch_invalid) (void)decode_reference(prefetch_reference); // Throws now.
                 begin_record_draw();
             } else ++totals.record_prefetch_wait_cycles;
             break;
@@ -905,9 +883,13 @@ struct SystemModel::Impl {
             if (prefetch == Prefetch::Reference || prefetch == Prefetch::Record)
                 ++totals.record_prefetch_overlap_cycles;
             advance_prefetch();
+            if (record_part_waiting) { record_part_waiting = false; begin_record_part(); break; }
             tile.tick();
             if (!tile.busy()) {
-                if (++reference_index < bin.count) state = State::Prefetched;
+                // The tile takes one step per edge: the strip's second
+                // triangle starts on the next one.
+                if (++record_part < record.primitives.size()) record_part_waiting = true;
+                else if (++reference_index < bin.count) state = State::Prefetched;
                 else { row = beat = 0; state = State::StoreLocal; }
             }
             break;

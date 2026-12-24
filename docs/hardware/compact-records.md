@@ -1,9 +1,9 @@
-# Compact draw records (experiment)
+# Compact draw records
 
-Status: experiment on branch `claude/compact-records`. The board image, the
-firmware and the two guides in `GPU_DOCUMENTATION/` still describe the
-320-byte records. This format replaces them outright; no old record kind is
-decoded.
+Status: protocol 0.4, implemented in the RTL, the reference model and the host
+encoder since 2026-12-24. [GPU_CONTROL.md](../../GPU_DOCUMENTATION/GPU_CONTROL.md#6-draw-records)
+is the programmer's description; this page keeps the exact format, the design
+differences and the measurements behind it. No older record kind is decoded.
 
 A record is 3 to 25 little-endian 32-bit words. It holds the outline, the
 drawing state and only the values the GPU cannot work out for itself. The GPU
@@ -18,6 +18,10 @@ every value at the window's corner.
 | 23 | 0 |
 | 28:24 | record length in words, 3 to 25 |
 | 31:29 | 0 |
+
+A zero length, a set reserved bit, an unaligned address or a range outside the
+heap faults with code 3. Any other length that does not match the record
+faults with code 6.
 
 ## Record
 
@@ -58,7 +62,7 @@ Points by kind:
 | Kind | Points |
 |---|---|
 | triangle | corners 0, 1, 2 |
-| two triangles | corners 0 to 3 of a strip: (0,1,2) and (1,2,3) share every plane |
+| two triangles | corners 0 to 3 of a strip: (0,1,2) and (1,2,3) share the supplied planes; gradients of corner depths and colors are worked out per triangle |
 | rectangle | first corner, end corner (exclusive): pixel edges are `16 * x` |
 | line | both end pixels at their centers: `16 * x + 8` |
 | sprite | source position `16 * u`, first corner, end corner |
@@ -109,6 +113,10 @@ record fault, never an access outside the heap.
 
 A fault or abort in either the pass or an upload stops both, as before.
 
+The C++ system model accepts marked uploads but runs every command in order, so
+it checks results, not the overlap. The RTL harness (`overlap_test` in
+`reference/rtl/main.cpp`) checks the overlap itself.
+
 ## Measured (2026-12-24)
 
 Complete `tang20k_top`, Gowin V1.9.8.11, 58.5 MHz core, current board pins and
@@ -119,9 +127,10 @@ timing constraints. Nothing has run on the board.
 | Published image (320-byte records) | 19,620 (95%) | 42 | 58.7 MHz |
 | Compact records | 16,340 to 16,421 (79-80%) | 40 | 57.8, 59.4, 65.8 MHz |
 | Compact records and overlap | 16,205 to 16,452 (79-80%) | 40 | 59.2, 60.2, 63.3 MHz |
+| Repository image: the same with one timing fix | 16,482 (80%) | 40 | 69.1 MHz |
 
-Committed constants: `POWERUP_CYCLES` 12000, `REFRESH_INTERVAL` 908 (16,205
-cells, 63.3 MHz with place/route options 2/2).
+Committed constants: `POWERUP_CYCLES` 12000, `REFRESH_INTERVAL` 908. The
+repository image uses place/route options 1/2.
 
 Simulated GPU time per frame, uploads included:
 

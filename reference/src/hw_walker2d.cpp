@@ -68,8 +68,9 @@ void Walker2D::begin(const Primitive& primitive, Point tile_origin) {
             Bounds bounds;
             if constexpr (std::is_same_v<T, Sprite>) {
                 if (item.state.shade != ShadeMode::Flat &&
-                    item.state.shade != ShadeMode::TextureReplace)
-                    throw std::invalid_argument("sprite shading is raw replacement");
+                    item.state.shade != ShadeMode::TextureReplace &&
+                    item.state.shade != ShadeMode::TextureFlatModulate)
+                    throw std::invalid_argument("sprite takes a flat tint or none");
                 if (!item.state.texture || !item.state.texture->texture_compatible())
                     throw std::invalid_argument("sprite requires a power-of-two RGB565 image");
                 if (item.source_x < 0 || item.source_y < 0)

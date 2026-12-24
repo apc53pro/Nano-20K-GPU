@@ -13,7 +13,7 @@ digraph CurrentTileMemory {
     color="#a8c2db"; style=rounded; fontsize=13;
     descriptor [label="Fetch 32-byte pass descriptor\nTarget, independent CLEAR/LOAD flags\nClear RGB565 / D24 and tile-table address\nRequire initialized attachments for LOAD"];
     entry [label="For tile 0…299: fetch 8-byte table entry\n{list address, reference count}\n20 columns ×15 rows of logical 32×32 tiles\nEmpty bins still resolve both attachments"];
-    reader [label="Reader: 2 ×SDPB1024×16, x32 port\n512-byte payload + alignment guard\nPipeline synchronous controller-slot reads\nSame established word enters RAM + fields\n≤320-byte decoded-field register bank\nREAD_MEMORY later streams native RAM reads", color="#6957a3", fillcolor="#f3effb"];
+    reader [label="Reader: 2 ×SDPB1024×16, x32 port\n512-byte payload + alignment guard\nPipeline synchronous controller-slot reads\nSame established word enters RAM + fields\n≤12- to 100-byte decoded-field register bank\nREAD_MEMORY later streams native RAM reads", color="#6957a3", fillcolor="#f3effb"];
     descriptor -> entry [label="captured fields"];
     descriptor -> reader [label="32 / 8 byte reads", dir=both, constraint=false];
     {rank=same; descriptor; entry; reader;}
@@ -34,7 +34,7 @@ digraph CurrentTileMemory {
   subgraph cluster_draw {
     label="Primitive loop — current draw and one-record lookahead run concurrently";
     color="#d6b58f"; style=rounded; fontsize=13;
-    reference [label="Fetch next 4-byte primitive address\nThen its 320-byte record\nReference order preserved\nOne reference lookahead, no record cache\nRecord refetched for each tile reference"];
+    reference [label="Fetch next 4-byte primitive address\nThen its 12- to 100-byte record\nReference order preserved\nOne reference lookahead, no record cache\nRecord refetched for each tile reference"];
     draw [label="Capture next primitive only after prior drain\nCoverage / interpolation / D24\nShared-reciprocal U/V / streaming cache / RGB\n64 bounded fragment contexts\nCurrent primitive owns captured tile registers", color="#b76118", fillcolor="#fff2e6"];
     lookahead [label="While current primitive draws:\nReader + field bank fetch following record\n32-bit address + 2-bit state +invalid flag\nNo second record RAM or decoded-field bank\nDecode/fault transition after current draw drains"];
     texture [label="Texture cache / copy scratch: 1 native bank\n2 KiB, 64 lines ×16 RGB565 words\nOne outstanding miss; younger lookups held\nRefill one halfword / edge\nNext slot read overlaps current low-half write", color="#6957a3", fillcolor="#f3effb"];

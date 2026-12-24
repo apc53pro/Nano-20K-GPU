@@ -321,6 +321,122 @@ public:
     }
 };
 
+// A pass runs beside the command stream: heap uploads marked for it and one
+// PRESENT of its target are accepted while it draws, everything else waits.
+void overlap_test(Simulation& simulation) {
+    const auto require = [](bool condition, const char* message) {
+        if (!condition) throw std::runtime_error(std::string("RTL overlap test: ") + message);
+    };
+    const auto pass_running = [&] { return simulation.dut.rootp->nano_gpu_core__DOT__pstate != 4; };
+    const auto front = [&] { return static_cast<int>(simulation.dut.rootp->nano_gpu_core__DOT__front_id); };
+    std::uint32_t random = 0x6d2b79f5u, sequence = 1;
+    const auto next = [&](std::uint32_t bound) {
+        random ^= random << 13; random ^= random >> 17; random ^= random << 5; return random % bound;
+    };
+    const auto noise = [&](std::size_t length) {
+        std::vector<std::uint8_t> bytes(length);
+        for (auto& byte : bytes) byte = next(5) ? static_cast<std::uint8_t>(next(256)) : std::uint8_t{0};
+        return bytes;
+    };
+    const auto words = [&](hw::Opcode opcode, const std::vector<std::uint32_t>& values) {
+        std::vector<std::uint8_t> payload(4 * values.size());
+        for (std::size_t i = 0; i < values.size(); ++i) hw::write_u32(payload, 4 * i, values[i]);
+        simulation.send(hw::encode_packet(opcode, sequence, payload)); return sequence++;
+    };
+    const auto upload = [&](std::uint32_t address, const std::vector<std::uint8_t>& bytes, bool overlap) {
+        simulation.send(hw::encode_packet(hw::Opcode::WriteHeap, sequence++, hw::encode_heap_upload(address, bytes, overlap)));
+    };
+    const auto fence = [&] { const auto own = words(hw::Opcode::Fence, {sequence}); (void)simulation.reply(hw::Opcode::Fence, own); };
+    const std::uint32_t scratch = hw::memory_bytes - 0x20000;
+    Pass pass = make_demo_pass(DemoScene::Overdraw, 0, 1.2L);
+    std::uint32_t descriptor = 0;
+    // Uploads the scene and starts it, leaving out the compiler's fence.
+    const auto start = [&](int target) {
+        pass.target = target;
+        const auto program = hw::compile_pass(pass, sequence);
+        descriptor = program.descriptor_address;
+        simulation.send({program.bytes.begin(), program.bytes.end() - 20});
+        sequence = program.fence_sequence;
+    };
+    const auto until_running = [&] { simulation.wait(pass_running, "the pass to start"); };
+    const auto idle_target = [&] { return front() ^ 1; };
+    const auto check_picture = [&](const char* message) {
+        // The oracle starts by displaying buffer 0; the picture is the same in either.
+        Renderer oracle; auto expected = pass; expected.target = 1;
+        oracle.render(expected, RenderMode::Monolithic);
+        for (unsigned index = 0; index < screen_width * screen_height; ++index) {
+            const auto packed = simulation.memory.inspect_word(hw::color_buffer_base(pass.target) + (index & ~1u) * 2);
+            require(static_cast<std::uint16_t>(packed >> (16 * (index & 1u))) == oracle.color(1)[index], message);
+        }
+    };
+
+    simulation.expected_scanout.clear(); // This test swaps buffers itself.
+    // Marked uploads finish during the pass; PRESENT answers after pass and swap.
+    simulation.recover();
+    start(idle_target());
+    const int target = pass.target;
+    until_running();
+    const auto presented = words(hw::Opcode::Present, {static_cast<std::uint32_t>(target), 77});
+    std::vector<std::vector<std::uint8_t>> sent;
+    unsigned during = 0;
+    for (unsigned i = 0; i < 24; ++i) {
+        sent.push_back(noise(1 + next(956)));
+        upload(scratch + i * 1024 + (i & 3), sent.back(), true);
+        if (pass_running()) { ++during; require(front() != target, "swap before the pass ended"); }
+    }
+    require(during > 5, "marked uploads waited for the pass");
+    (void)simulation.reply(hw::Opcode::Present, presented);
+    require(!pass_running() && front() == target, "PRESENT answered before the pass and its swap");
+    check_picture("overlapped uploads changed the picture");
+    fence();
+    for (unsigned i = 0; i < sent.size(); ++i) for (std::size_t byte = 0; byte < sent[i].size(); ++byte) {
+        const auto address = scratch + i * 1024 + (i & 3) + static_cast<std::uint32_t>(byte);
+        require(static_cast<std::uint8_t>(simulation.memory.inspect_word(address & ~3u) >> (8 * (address & 3))) == sent[i][byte],
+                "overlapped upload stored a wrong byte");
+    }
+    // An unmarked upload waits, so it may replace the pass's own records.
+    start(idle_target());
+    upload(hw::heap_base, std::vector<std::uint8_t>(956, 0), false);
+    fence(); check_picture("an unmarked upload ran during the pass");
+    // completed_sequence stays before the pass until the pass ends.
+    start(idle_target()); const auto drawn = sequence - 1;
+    until_running();
+    upload(scratch, noise(100), true); upload(scratch + 512, noise(100), true);
+    simulation.wait([&] { return !pass_running() ||
+        simulation.dut.rootp->nano_gpu_core__DOT__retired_sequence == sequence - 1; }, "uploads during the pass");
+    require(pass_running() && simulation.dut.rootp->nano_gpu_core__DOT__completed_sequence < drawn,
+            "completed_sequence passed an unfinished pass");
+    simulation.wait([&] { return !pass_running(); }, "the pass to end");
+    for (unsigned edge = 0; edge < 8; ++edge) simulation.tick();
+    require(simulation.dut.rootp->nano_gpu_core__DOT__completed_sequence == sequence - 1, "completed_sequence did not catch up");
+    // Abort at varied moments of pass, uploads and PRESENT, then draw exactly.
+    for (unsigned round = 0; round < 3; ++round) {
+        start(idle_target());
+        if (round & 1) words(hw::Opcode::Present, {static_cast<std::uint32_t>(pass.target), 5});
+        for (unsigned i = next(6); i; --i) upload(scratch + next(65536), noise(1 + next(956)), true);
+        for (unsigned edge = next(60000); edge; --edge) simulation.tick();
+        simulation.recover(); sequence = 1;
+        start(idle_target()); fence(); check_picture("wrong picture after an aborted overlap");
+    }
+    // A malformed marked upload stops the pass and invalidates its target.
+    start(idle_target()); until_running();
+    auto malformed = hw::encode_heap_upload(scratch, noise(200), true); malformed.resize(malformed.size() - 9);
+    bool faulted = false;
+    try {
+        simulation.send(hw::encode_packet(hw::Opcode::WriteHeap, sequence++, malformed));
+        for (unsigned edge = 0; edge < 4000000; ++edge) simulation.tick();
+    } catch (const std::runtime_error&) { if (!simulation.dut.fault) throw; faulted = true; }
+    require(faulted && simulation.dut.fault_code == 3, "malformed overlapped upload did not fault");
+    for (unsigned edge = 0; edge < 200000 && pass_running(); ++edge) simulation.tick(false);
+    require(!pass_running() && !((simulation.dut.rootp->nano_gpu_core__DOT__color_valid >> pass.target) & 1),
+            "faulted pass left a valid target");
+    simulation.recover(); sequence = 1;
+    start(idle_target()); fence(); check_picture("wrong picture after a faulted overlap");
+    require(simulation.scanout_underflows() == 0, "scanout underflow during overlap");
+    simulation.recover();
+    std::cout << "Upload/PRESENT overlap: " << during << " of 24 marked uploads ran during a pass; waits, aborts and faults passed\n";
+}
+
 void self_test(Simulation& simulation) {
     const auto require = [](bool condition, const char* message) {
         if (!condition) throw std::runtime_error(std::string("RTL self-test: ") + message);
@@ -421,7 +537,7 @@ void self_test(Simulation& simulation) {
                 };
                 if (auto* rect = std::get_if<Rect>(&records[i])) configure_depth(*rect);
                 else configure_depth(std::get<Line>(records[i]));
-                upload(record_base + 128 * i, hw::encode_primitive(records[i]));
+                upload(record_base + 128 * i, hw::encode_record(records[i]));
             }
             std::vector<std::uint8_t> list(lengths[group] * 4);
             if (lengths[group] == long_list_size) {
@@ -433,8 +549,9 @@ void self_test(Simulation& simulation) {
                     const int px = x + static_cast<int>(i % 32), py = static_cast<int>(i / 32);
                     auto draw = Rect{{px, py, px + 1, py + 1}, overlay_state({39, 87, 201}), 1000 + i};
                     draw.state.depth_write = true;
-                    hw::write_u32(list, 4 * i, unique_base + static_cast<std::uint32_t>(unique_records.size()));
-                    const auto record = hw::encode_primitive(draw);
+                    const auto record = hw::encode_record(draw);
+                    hw::write_u32(list, 4 * i, hw::encode_reference(
+                        unique_base + static_cast<std::uint32_t>(unique_records.size()), record.size()));
                     unique_records.insert(unique_records.end(), record.begin(), record.end());
                     ordered.primitives.push_back(draw);
                 }
@@ -442,7 +559,8 @@ void self_test(Simulation& simulation) {
             } else {
                 for (unsigned i = 0; i < lengths[group]; ++i) {
                     const auto record = i % records.size();
-                    hw::write_u32(list, 4 * i, record_base + 128 * static_cast<unsigned>(record));
+                    hw::write_u32(list, 4 * i, hw::encode_reference(record_base + 128 * static_cast<unsigned>(record),
+                                                                    hw::record_bytes(records[record])));
                     ordered.primitives.push_back(records[record]);
                 }
             }
@@ -465,16 +583,18 @@ void self_test(Simulation& simulation) {
         const auto invalid_list_address = hw::memory_bytes - 4 * invalid_list_length;
         std::vector<std::uint8_t> fault_table(300 * 8), list(invalid_list_length * 4);
         hw::write_u32(fault_table, 0, invalid_list_address);
-        auto bad_record = hw::encode_primitive(ordered.primitives.front());
-        bad_record[1] = 0;
+        const auto good = hw::encode_reference(heap, hw::record_bytes(ordered.primitives.front()));
+        const auto word = [](unsigned words, std::uint32_t address) { return words << 24 | address; };
+        auto bad_record = hw::encode_record(ordered.primitives.front());
+        bad_record[11] |= 0x80; // reserved bit of the second point
         const auto bad_record_address = heap + 0x1800;
         const auto expect_list_fault = [&](unsigned count, unsigned bad_position,
                                            std::uint32_t pointer, unsigned category, bool invalid_first) {
             for (unsigned i = 0; i < invalid_list_length; ++i)
-                hw::write_u32(list, 4 * i, heap);
+                hw::write_u32(list, 4 * i, good);
             if (invalid_first) {
                 upload(bad_record_address, bad_record);
-                hw::write_u32(list, 0, bad_record_address);
+                hw::write_u32(list, 0, word(4, bad_record_address));
             }
             hw::write_u32(list, 4 * bad_position, pointer);
             hw::write_u32(fault_table, 4, count);
@@ -484,7 +604,10 @@ void self_test(Simulation& simulation) {
             const auto writes = simulation.memory.statistics().write_commands;
             simulation.send(hw::encode_packet(hw::Opcode::SubmitPass, sequence++, submit));
             for (unsigned edge = 0; edge < 15000 && !simulation.dut.fault; ++edge) simulation.tick(false);
-            require(simulation.dut.fault && simulation.dut.fault_code == category, "ordered reference list fault");
+            if (!simulation.dut.fault || simulation.dut.fault_code != category)
+                throw std::runtime_error("RTL self-test: reference " + std::to_string(pointer) + " at " +
+                    std::to_string(bad_position) + " expected fault " + std::to_string(category) + ", got " +
+                    std::to_string(simulation.dut.fault_code));
             require(simulation.memory.statistics().write_commands == writes, "faulted first tile is never stored");
             simulation.recover();
             sequence = 1;
@@ -492,13 +615,20 @@ void self_test(Simulation& simulation) {
             require(hw::read_u32(simulation.command(hw::Opcode::GetCaps, sequence++), 16) == expected_epoch,
                     "reference list fault advances the recovery epoch");
         };
-        expect_list_fault(17, 3, heap + 2, 3, false);
-        expect_list_fault(17, 15, hw::memory_bytes + heap, 3, false);
-        expect_list_fault(17, 16, hw::memory_bytes - 60, 3, false);
-        expect_list_fault(17, 15, heap + 2, 6, true);
-        expect_list_fault(18, 16, heap, 7, false);
+        expect_list_fault(17, 3, word(4, heap + 2), 3, false);            // unaligned
+        expect_list_fault(17, 15, good | 1u << 23, 3, false);              // past the memory
+        expect_list_fault(17, 16, word(4, hw::memory_bytes - 12), 3, false); // ends past the memory
+        expect_list_fault(17, 2, word(2, heap), 6, false);                 // shorter than any record
+        expect_list_fault(17, 7, word(26, heap), 6, false);                // longer than any record
+        expect_list_fault(17, 8, heap, 3, false);                          // no length
+        expect_list_fault(17, 9, good | 1u << 29, 3, false);               // reserved bits
+        expect_list_fault(17, 4, word(1, hw::depth_buffer_base) + (3u << 24), 3, false); // outside the heap
+        expect_list_fault(17, 15, word(4, heap + 2), 6, true);
+        expect_list_fault(17, 5, word(5, heap), 6, false);                 // longer than its contents
+        expect_list_fault(17, 5, word(3, heap), 6, false);                 // shorter than its contents
+        expect_list_fault(18, 16, good, 7, false);
         require(simulation.scanout_underflows() == 0, "reference list scanout continuity");
-        std::cout << "11 ordered reference list extents and five ordered faults passed\n";
+        std::cout << "11 ordered reference list extents and twelve ordered faults passed\n";
     }
     Pass pass; pass.clear_color = 0x18e3;
     pass.primitives.push_back(Rect{{3, 5, 31, 25}, overlay_state({241, 63, 27}), 0});
@@ -898,7 +1028,7 @@ void self_test(Simulation& simulation) {
         simulation.recover();
     }
     // No compatibility decoder remains: the old envelope must be rejected.
-    auto obsolete = hw::encode_packet(hw::Opcode::GetCaps, 1); obsolete[5] = 2;
+    auto obsolete = hw::encode_packet(hw::Opcode::GetCaps, 1); obsolete[5] = 3;
     observed_fault = false;
     try {
         simulation.send(obsolete);
@@ -907,10 +1037,10 @@ void self_test(Simulation& simulation) {
         if (!simulation.dut.fault) throw;
         observed_fault = true;
     }
-    require(observed_fault, "obsolete0.2 envelope is rejected");
+    require(observed_fault, "obsolete0.3 envelope is rejected");
     simulation.recover();
     require(simulation.command(hw::Opcode::GetCaps, 1).at(5) == hw::protocol_minor,
-            "codec and obsolete-version faults recover to sole0.3 stream");
+            "codec and obsolete-version faults recover to sole0.4 stream");
     std::cout << upload_faults.size() << " malformed encoded-upload cases and obsolete-version rejection passed\n";
     // Depth DISCARD never writes the external depth attachment and leaves it
     // invalid, so a later depth LOAD must fault before any attachment write.
@@ -973,6 +1103,7 @@ void self_test(Simulation& simulation) {
                     "SKIP with DISCARD writes no depth word");
     }
     std::cout << "SKIP untouched-tile case passed\n";
+    overlap_test(simulation);
     std::cout << "RTL command/copy/LOAD/scanout/recovery self-test passed\n";
 }
 
@@ -1050,44 +1181,61 @@ Pass icosahedron_pass(float ax, float ay, float az, Bounds& box) {
     return pass;
 }
 
-// Kind-4 (GPU setup) records submitted directly, so the pass can contain
-// records the GPU itself must drop: culled or zero-area triangles. Each record
-// is listed in its pixel-center bounds tiles widened by `margin` tiles, which
-// exercises the setup's window and coverage rejection. The oracle pass holds
-// the decoded triangles that draw.
-struct VertexPass {
+// Corner triangles, strips and textured records submitted directly, so a pass
+// can contain records the GPU itself must drop: culled, zero-area or fully
+// scissored. Each record is listed in the tiles its corners span widened by
+// `margin` tiles, which exercises the setup's window and coverage rejection.
+// The oracle pass holds the triangles that draw.
+struct RecordDraw {
+    std::vector<std::uint8_t> bytes;
+    Bounds box;
+    std::vector<Primitive> drawn;
+};
+RecordDraw record_draw(const std::vector<TriangleSource>& sources, const RenderState& state,
+                       std::vector<std::uint8_t> bytes) {
+    RecordDraw result{std::move(bytes), {screen_width, screen_height, 0, 0}, {}};
+    for (const auto& source : sources) {
+        for (const auto& p : source.points) {
+            result.box.x0 = std::min(result.box.x0, p.x / 16); result.box.x1 = std::max(result.box.x1, p.x / 16 + 1);
+            result.box.y0 = std::min(result.box.y0, p.y / 16); result.box.y1 = std::max(result.box.y1, p.y / 16 + 1);
+        }
+        if (auto triangle = derive_triangle(source, state)) result.drawn.push_back(*triangle);
+    }
+    result.box = intersect(intersect(result.box, state.scissor), Bounds{});
+    return result;
+}
+RecordDraw corner_draw(const TriangleSource& source, const RenderState& state) {
+    return record_draw({source}, state, hw::encode_triangle(source, state));
+}
+struct RecordPass {
     hw::HostProgram program;
     Pass oracle;
-    std::size_t records = 0, references = 0;
+    std::size_t records = 0, references = 0, record_bytes = 0;
 };
-VertexPass vertex_pass(const std::vector<std::pair<VertexSource, RenderState>>& triangles,
-                       Pass descriptor, int margin, std::uint32_t& sequence) {
-    VertexPass result;
+RecordPass record_pass(const std::vector<RecordDraw>& draws, Pass descriptor, int margin, std::uint32_t& sequence) {
+    RecordPass result;
     result.oracle = descriptor; result.oracle.primitives.clear();
     std::vector<std::uint8_t> heap;
     std::array<std::vector<std::uint32_t>, tile_count> bins;
-    for (const auto& [source, state] : triangles) {
-        const auto address = hw::heap_base + static_cast<std::uint32_t>(heap.size());
-        const auto bytes = hw::encode_vertex_triangle(source, state);
-        heap.insert(heap.end(), bytes.begin(), bytes.end());
-        const auto decoded = hw::decode_primitive(bytes);
-        if (decoded.draws) result.oracle.primitives.push_back(decoded.primitive);
-        const auto box = intersect(intersect(vertex_bounds(source.points), source.bounds), Bounds{});
-        const int left = box.x0, top = box.y0, right = box.x1, bottom = box.y1;
+    for (const auto& draw : draws) {
+        const auto reference = hw::encode_reference(hw::heap_base + static_cast<std::uint32_t>(heap.size()), draw.bytes.size());
+        heap.insert(heap.end(), draw.bytes.begin(), draw.bytes.end());
+        for (const auto& primitive : draw.drawn) result.oracle.primitives.push_back(primitive);
+        const int left = draw.box.x0, top = draw.box.y0, right = draw.box.x1, bottom = draw.box.y1;
         if (left >= right || top >= bottom) continue;
         for (int ty = std::max(0, top / 32 - margin); ty <= std::min(tile_rows - 1, (bottom - 1) / 32 + margin); ++ty)
             for (int tx = std::max(0, left / 32 - margin); tx <= std::min(tile_columns - 1, (right - 1) / 32 + margin); ++tx) {
-                bins[ty * tile_columns + tx].push_back(address);
+                bins[ty * tile_columns + tx].push_back(reference);
                 ++result.references;
             }
-        ++result.records;
+        ++result.records; result.record_bytes += draw.bytes.size();
     }
     std::vector<std::uint32_t> lists(tile_count, 0);
     for (int tile = 0; tile < tile_count; ++tile) {
         if (bins[tile].empty()) continue;
         lists[tile] = hw::heap_base + static_cast<std::uint32_t>(heap.size());
-        for (const auto address : bins[tile]) {
-            heap.resize(heap.size() + 4); hw::write_u32(heap, heap.size() - 4, address);
+        for (const auto reference : bins[tile]) {
+            heap.resize(heap.size() + 4); hw::write_u32(heap, heap.size() - 4, reference);
         }
     }
     const auto table = hw::heap_base + static_cast<std::uint32_t>(heap.size());
@@ -1119,11 +1267,10 @@ VertexPass vertex_pass(const std::vector<std::pair<VertexSource, RenderState>>& 
 }
 
 // A close-up: a coarse faceted sphere (subdivision `level`) of screen radius
-// `radius` around (cx, cy), seen in perspective, as kind-4 flat triangles.
+// `radius` around (cx, cy), seen in perspective, as flat corner triangles.
 // Like the draw SDK, the CPU drops back faces before binning; the cull bit
 // stays set. Large facets cross many tiles, as when the camera nears a model.
-std::vector<std::pair<VertexSource, RenderState>> sphere_triangles(int level, float cx, float cy,
-                                                                   float radius, float distance) {
+std::vector<RecordDraw> sphere_triangles(int level, float cx, float cy, float radius, float distance) {
     std::vector<std::array<float, 3>> v{{-1, 1.618f, 0}, {1, 1.618f, 0}, {-1, -1.618f, 0}, {1, -1.618f, 0},
         {0, -1, 1.618f}, {0, 1, 1.618f}, {0, -1, -1.618f}, {0, 1, -1.618f},
         {1.618f, 0, -1}, {1.618f, 0, 1}, {-1.618f, 0, -1}, {-1.618f, 0, 1}};
@@ -1151,9 +1298,9 @@ std::vector<std::pair<VertexSource, RenderState>> sphere_triangles(int level, fl
     // Perspective: the sphere's centre at `distance` radii; its silhouette
     // spans about `radius` pixels.
     const float focal = radius * std::sqrt(distance * distance - 1.0f);
-    std::vector<std::pair<VertexSource, RenderState>> result;
+    std::vector<RecordDraw> result;
     for (std::size_t f = 0; f < faces.size(); ++f) {
-        VertexSource source; source.cull_negative = true;
+        TriangleSource source; source.cull_negative = true;
         for (int k = 0; k < 3; ++k) {
             const auto& p = v[faces[f][k]];
             const float z = distance + p[2];
@@ -1162,7 +1309,7 @@ std::vector<std::pair<VertexSource, RenderState>> sphere_triangles(int level, fl
             source.depth[k] = static_cast<std::uint32_t>(z / (distance + 2.0f) * 16777215.0f) << 8;
         }
         bool fits = true;
-        for (const auto& p : source.points) fits = fits && p.x >= 0 && p.x <= 16383 && p.y >= 0 && p.y <= 8191;
+        for (const auto& p : source.points) fits = fits && p.x >= 0 && p.x <= maximum_point && p.y >= 0 && p.y <= maximum_point;
         // Visible from the camera when the facet's outward direction (its
         // centroid) points toward it: c.z < -1/distance.
         const float cz = (v[faces[f][0]][2] + v[faces[f][1]][2] + v[faces[f][2]][2]) / 3.0f;
@@ -1174,59 +1321,102 @@ std::vector<std::pair<VertexSource, RenderState>> sphere_triangles(int level, fl
         // Front faces get the GPU's positive winding.
         if (signed_area() < 0) { std::swap(source.points[1], source.points[2]); std::swap(source.depth[1], source.depth[2]); }
         if (signed_area() <= 0) continue;
-        source.bounds = vertex_bounds(source.points);
         RenderState render;
         render.color = {static_cast<std::uint8_t>(60 + (f * 53) % 190), static_cast<std::uint8_t>(40 + (f * 97) % 200),
                         static_cast<std::uint8_t>(80 + (f * 31) % 170)};
         render.depth_test = render.depth_write = true;
-        result.push_back({source, render});
+        result.push_back(corner_draw(source, render));
     }
     return result;
 }
 
-// Random kind-4 triangles: large, small and sliver shapes, both windings,
-// some culled, zero-area and screen-edge cases, depth-tested with mixed
-// flags and functions. Depths span the full u32 input range.
-std::vector<std::pair<VertexSource, RenderState>> vertex_triangles(unsigned seed, unsigned count) {
+// Random records: flat, Gouraud and textured triangles and strips; large,
+// small and sliver shapes, both windings, some culled, zero-area and
+// screen-edge cases, depth-tested with mixed flags and functions.
+std::vector<RecordDraw> random_records(unsigned seed, unsigned count, const std::shared_ptr<Image>& image,
+                                       const hw::TextureDescriptor& descriptor) {
     std::uint64_t state = seed * 0x9e3779b97f4a7c15ull + 1;
     const auto next = [&state](std::uint32_t bound) {
         state = state * 6364136223846793005ull + 1442695040888963407ull;
         return static_cast<std::uint32_t>((state >> 33) % bound);
     };
-    std::vector<std::pair<VertexSource, RenderState>> result;
+    std::vector<RecordDraw> result;
     for (unsigned i = 0; i < count; ++i) {
-        VertexSource source;
+        hw::TriangleStrip strip;
         const int shape = static_cast<int>(next(6));
         const int cx = static_cast<int>(next(10241)), cy = static_cast<int>(next(7681));
         const int reach = shape == 0 ? 10240 : (shape == 1 ? 2000 : (shape == 2 ? 300 : 40));
-        // Positions use the whole 14/13-bit field, including the guard band
-        // beyond the right and bottom viewport edges.
-        for (auto& p : source.points) {
-            p.x = std::clamp(cx + static_cast<int>(next(2 * reach + 1)) - reach, 0, 16383);
-            p.y = std::clamp(cy + static_cast<int>(next(2 * reach + 1)) - reach, 0, 8191);
+        // Positions use the whole field, including the guard band beyond the
+        // right and bottom viewport edges.
+        for (auto& p : strip.points) {
+            p.x = std::clamp(cx + static_cast<int>(next(2 * reach + 1)) - reach, 0, maximum_point);
+            p.y = std::clamp(cy + static_cast<int>(next(2 * reach + 1)) - reach, 0, maximum_point);
         }
         if (shape == 4) { // Long sliver.
-            source.points[1] = {static_cast<int>(next(10241)), static_cast<int>(next(7681))};
-            source.points[2] = {std::min(16383, source.points[1].x + 3), std::min(8191, source.points[1].y + 1)};
+            strip.points[1] = {static_cast<int>(next(10241)), static_cast<int>(next(7681))};
+            strip.points[2] = {strip.points[1].x + 3, strip.points[1].y + 1};
         }
-        if (shape == 5) source.points[2] = source.points[1]; // Zero area.
-        source.bounds = vertex_bounds(source.points);
-        if (next(4) == 0) { // A scissor rectangle inside or across the triangle.
-            const int x = static_cast<int>(next(640)), y = static_cast<int>(next(480));
-            source.bounds = {x, y, x + static_cast<int>(next(1408)), y + static_cast<int>(next(1568))};
-        }
-        for (auto& z : source.depth) z = (next(65536) << 16) | next(65536);
+        if (shape == 5) strip.points[2] = strip.points[1]; // Zero area.
+        for (auto& z : strip.depth) z = (next(65536) << 16) | next(65536);
         if (i % 3 == 0) { // Nearly flat depth, the common case.
             const std::uint32_t base = next(0xff000000u);
-            for (auto& z : source.depth) z = base + next(1u << 20);
+            for (auto& z : strip.depth) z = base + next(1u << 20);
         }
-        source.cull_negative = next(3) == 0;
+        for (auto& c : strip.colors)
+            c = {static_cast<std::uint8_t>(next(256)), static_cast<std::uint8_t>(next(256)), static_cast<std::uint8_t>(next(256))};
+        strip.cull_negative = next(3) == 0;
         RenderState render;
+        if (next(4) == 0) { // A scissor rectangle inside or across the triangle.
+            const int x = static_cast<int>(next(640)), y = static_cast<int>(next(480));
+            render.scissor = {x, y, x + static_cast<int>(next(641 - x)), y + static_cast<int>(next(481 - y))};
+        }
         render.color = {static_cast<std::uint8_t>(next(256)), static_cast<std::uint8_t>(next(256)),
                         static_cast<std::uint8_t>(next(256))};
         render.depth_func = static_cast<DepthFunc>(next(3));
         render.color_write = next(8) != 0; render.depth_test = next(6) != 0; render.depth_write = next(6) != 0;
-        result.push_back({source, render});
+        render.shade = static_cast<ShadeMode>(next(5));
+        std::optional<hw::TextureDescriptor> texture;
+        if (render.shade == ShadeMode::TextureReplace || render.shade == ShadeMode::TextureFlatModulate ||
+            render.shade == ShadeMode::TextureGouraudModulate) {
+            texture = descriptor; render.texture = image;
+            render.address_u = next(2) ? AddressMode::Repeat : AddressMode::Clamp;
+            render.address_v = next(2) ? AddressMode::Repeat : AddressMode::Clamp;
+            if (next(2)) render.color_key = image->at(0, 0);
+        }
+        bool pair = next(3) == 0;
+        if (texture) {
+            // Planes from three projected corners. A strip's fourth corner
+            // completes the parallelogram, where the same planes stay in range.
+            std::array<ScreenVertex, 3> corners{};
+            for (unsigned k = 0; k < 3; ++k) {
+                strip.points[k] = {std::min(strip.points[k].x, 10240), std::min(strip.points[k].y, 7680)};
+                corners[k].x = strip.points[k].x / 16.0L; corners[k].y = strip.points[k].y / 16.0L;
+                corners[k].depth = (300 + next(300)) / 1000.0L; corners[k].w = 10.0L / (10 + next(5));
+                corners[k].u = static_cast<int>(next(97)) - 32; corners[k].v = static_cast<int>(next(65)) - 24;
+            }
+            auto corner_state = render; corner_state.scissor = Bounds{};
+            std::optional<Triangle> triangle;
+            try { triangle = setup_triangle(corners, corner_state); }
+            catch (const std::overflow_error&) {} // A sliver too steep for plane words.
+            if (!triangle) continue;
+            strip.depth_plane = triangle->source.depth_plane;
+            strip.q = triangle->source.q; strip.u = triangle->source.u; strip.v = triangle->source.v;
+            const auto& p = strip.points;
+            strip.points[3] = {p[1].x + p[2].x - p[0].x, p[1].y + p[2].y - p[0].y};
+            pair = pair && p[3].x >= 0 && p[3].x <= maximum_point && p[3].y >= 0 && p[3].y <= maximum_point;
+        }
+        if (pair) {
+            const auto halves = hw::split_strip(strip);
+            result.push_back(record_draw({halves[0], halves[1]}, render, hw::encode_strip(strip, render, texture)));
+        } else {
+            TriangleSource source;
+            for (unsigned k = 0; k < 3; ++k) {
+                source.points[k] = strip.points[k]; source.depth[k] = strip.depth[k]; source.colors[k] = strip.colors[k];
+            }
+            source.depth_plane = strip.depth_plane; source.q = strip.q; source.u = strip.u; source.v = strip.v;
+            source.cull_negative = strip.cull_negative;
+            result.push_back(record_draw({source}, render, hw::encode_triangle(source, render, texture)));
+        }
     }
     return result;
 }
@@ -1242,8 +1432,7 @@ void benchmark(Simulation& simulation, const std::string& stats, bool profile) {
         {17, "ENTRY_CMD"}, {18, "ENTRY_DATA"}, {19, "ENTRY_DONE"}, {20, "TILE_INIT"},
         {21, "LOAD_CMD"}, {22, "LOAD_DATA"}, {23, "LOAD_DONE"}, {25, "REF_BUFFER"}, {28, "REF_CMD"}, {29, "REF_DATA"},
         {30, "REF_DONE"}, {31, "RECORD_CMD"}, {32, "RECORD_DATA"}, {33, "RECORD_DONE"},
-        {34, "DRAW_START"}, {35, "DRAW_WAIT"}, {36, "STORE_CMD"}, {37, "STORE_PREFETCH"},
-        {38, "STORE_HIGH"}, {41, "STORE_WORD"}, {42, "STORE_DONE"}, {44, "REPLY"},
+        {34, "DRAW_START"}, {35, "DRAW_WAIT"}, {36, "STORE_CMD"}, {24, "PASS_DRAIN"}, {79, "SETUP"}, {44, "REPLY"},
         {53, "COPY_READ_CMD"}, {54, "COPY_READ_DATA"}, {55, "COPY_READ_DONE"},
         {58, "COPY_WRITE_CMD"}, {59, "COPY_WRITE_DATA"}, {60, "COPY_WRITE_DONE"},
         {63, "UPLOAD_STAGE_LOW"}, {64, "UPLOAD_STAGE_HIGH"}, {71, "UPLOAD_STAGE_MASK"},
@@ -1252,9 +1441,8 @@ void benchmark(Simulation& simulation, const std::string& stats, bool profile) {
         {9, "IDLE"}, {10, "ACTIVE"}, {18, "REFRESH_WAIT"},
         {19, "REFRESH_PRE_WAIT"}, {20, "REFRESH_COMMAND"}, {21, "REFRESH_RECOVERY"}, {22, "CHECK_REQUEST"}};
     const std::map<unsigned, const char*> tile_names{
-        {0, "IDLE"}, {1, "START"}, {2, "CONFIG"}, {3, "EDGE_SETUP"},
-        {6, "OFFSET_Y"}, {7, "OFFSET_X"}, {8, "RASTER"}, {9, "SEED_CAPTURE"}, {10, "CLIP_SCISSOR"},
-        {11, "CLIP_TILE"}, {12, "PREPARE"}, {13, "ROW_SKIP"}, {17, "DRAIN"}};
+        {0, "IDLE"}, {1, "START"}, {2, "SEED_CAPTURE"}, {3, "CONFIG"}, {8, "RASTER"},
+        {9, "ROW_SKIP"}, {10, "RASTER_SKIP4"}, {11, "DRAIN"}, {12, "FAILED"}};
     const auto begin_case = [&] {
         simulation.profiling = profile;
         simulation.core_states.fill(0); simulation.memory_states.fill(0); simulation.tile_states.fill(0);
@@ -1349,46 +1537,50 @@ void benchmark(Simulation& simulation, const std::string& stats, bool profile) {
         pass_b.primitives.push_back(Rect{frame_a_box, marker, 0});
         run_pass("icosahedron next frame, SKIP + dirty tiles (flags 15)", pass_b);
     }
-    // Kind-4 GPU-setup triangles, checked against the oracle's decode of the
-    // same records: first exactly binned, then listed one tile beyond their
-    // bounds so the setup must reject windows and uncovered tiles itself.
-    for (const int margin : {0, 1}) {
-        Pass descriptor; descriptor.target = 1; descriptor.clear_color = 0x18e3;
-        auto vertex = vertex_pass(vertex_triangles(margin + 11, 400), descriptor, margin, sequence);
-        simulation.render(vertex.program);
-        oracle.render(vertex.oracle, RenderMode::Monolithic); simulation.compare(oracle);
-        const std::string name = "400 vertex triangles (GPU setup), " + std::to_string(vertex.references) +
-            " refs, margin " + std::to_string(margin);
-        record(name.c_str(), simulation.last_submission_cycles);
+    // Random records, checked against the oracle: first exactly binned, then
+    // listed one tile beyond their bounds so the setup must reject windows
+    // and uncovered tiles itself.
+    {
+        auto image = std::make_shared<Image>(32, 16, 64);
+        for (int y = 0; y < 16; ++y) for (int x = 0; x < 32; ++x)
+            image->at(x, y) = (x ^ y) & 4 ? static_cast<std::uint16_t>(x * 1931 + y * 7919 + 77) : std::uint16_t{0x4d2};
+        const hw::TextureDescriptor descriptor{hw::memory_bytes - 4096, 32, 16, 64};
+        std::vector<std::uint8_t> texels(16 * 64);
+        for (int y = 0; y < 16; ++y) for (int x = 0; x < 32; ++x) hw::write_u16(texels, y * 64 + x * 2, image->at(x, y));
+        for (std::size_t offset = 0; offset < texels.size(); offset += 512)
+            simulation.send(hw::encode_packet(hw::Opcode::WriteHeap, sequence++, hw::encode_heap_upload(
+                descriptor.base + static_cast<std::uint32_t>(offset),
+                std::vector<std::uint8_t>(texels.begin() + offset, texels.begin() + offset + 512))));
+        for (const int margin : {0, 1}) {
+            Pass pass; pass.target = 1; pass.clear_color = 0x18e3;
+            auto records = record_pass(random_records(margin + 11, 400, image, descriptor), pass, margin, sequence);
+            simulation.render(records.program);
+            oracle.render(records.oracle, RenderMode::Monolithic); simulation.compare(oracle);
+            const std::string name = "400 random records, " + std::to_string(records.references) +
+                " refs, margin " + std::to_string(margin);
+            record(name.c_str(), simulation.last_submission_cycles);
+        }
     }
     {
-        // A flat icosahedron as kind-4 records: the setup's own orientation
+        // A flat icosahedron as corner records: the setup's own orientation
         // and back-face culling replace the CPU's.
         Bounds box{};
         const auto gouraud = icosahedron_pass(0.42f, 0.75f, 0.18f, box);
-        std::vector<std::pair<VertexSource, RenderState>> faces;
+        std::vector<RecordDraw> faces;
         for (const auto& primitive : gouraud.primitives) {
-            const auto& t = std::get<Triangle>(primitive);
-            VertexSource source; source.cull_negative = true;
-            source.bounds = vertex_bounds(t.snapped);
-            for (unsigned k = 0; k < 3; ++k) {
-                source.points[k] = t.snapped[k];
-                // The Gouraud plane's depth near each vertex, as D24*256.
-                const int px = std::clamp(t.snapped[k].x / 16, t.bounds.x0, t.bounds.x1 - 1);
-                const int py = std::clamp(t.snapped[k].y / 16, t.bounds.y0, t.bounds.y1 - 1);
-                source.depth[k] = depth_code(t.z.at(px - t.bounds.x0, py - t.bounds.y0)) << 8;
-            }
+            auto source = std::get<Triangle>(primitive).source; source.cull_negative = true;
+            RenderState state = overlay_state({200, 120, 40}); state.depth_test = state.depth_write = true;
             // Submit every other face reversed: culling must drop exactly those.
-            faces.push_back({source, overlay_state({200, 120, 40})});
-            faces.back().second.depth_test = faces.back().second.depth_write = true;
-            std::swap(source.points[1], source.points[2]); std::swap(source.depth[1], source.depth[2]);
-            faces.push_back({source, faces.back().second});
+            faces.push_back(corner_draw(source, state));
+            std::swap(source.points[0], source.points[1]); std::swap(source.depth[0], source.depth[1]);
+            faces.push_back(corner_draw(source, state));
         }
-        Pass descriptor; descriptor.target = 1; descriptor.depth_store = StoreOp::Discard;
-        auto vertex = vertex_pass(faces, descriptor, 0, sequence);
-        simulation.render(vertex.program);
-        oracle.render(vertex.oracle, RenderMode::Monolithic); simulation.compare(oracle);
-        record("icosahedron, flat kind-4 records with GPU culling", simulation.last_submission_cycles);
+        Pass pass; pass.target = 1; pass.depth_store = StoreOp::Discard;
+        auto records = record_pass(faces, pass, 0, sequence);
+        if (records.oracle.primitives.size() != gouraud.primitives.size()) throw std::runtime_error("culling expectation");
+        simulation.render(records.program);
+        oracle.render(records.oracle, RenderMode::Monolithic); simulation.compare(oracle);
+        record("icosahedron, flat corner records with GPU culling", simulation.last_submission_cycles);
     }
     {
         // Close-up: a coarse sphere filling most of the screen, in front of a
@@ -1396,12 +1588,12 @@ void benchmark(Simulation& simulation, const std::string& stats, bool profile) {
         auto faces = sphere_triangles(1, 300.0f, 250.0f, 230.0f, 2.2f);
         const auto back = sphere_triangles(2, 470.0f, 210.0f, 160.0f, 4.0f);
         faces.insert(faces.end(), back.begin(), back.end());
-        Pass descriptor; descriptor.target = 1; descriptor.depth_store = StoreOp::Discard;
-        auto vertex = vertex_pass(faces, descriptor, 0, sequence);
-        simulation.render(vertex.program);
-        oracle.render(vertex.oracle, RenderMode::Monolithic); simulation.compare(oracle);
-        const std::string name = "close-up spheres, " + std::to_string(vertex.records) + " kind-4 records, " +
-            std::to_string(vertex.references) + " refs";
+        Pass pass; pass.target = 1; pass.depth_store = StoreOp::Discard;
+        auto records = record_pass(faces, pass, 0, sequence);
+        simulation.render(records.program);
+        oracle.render(records.oracle, RenderMode::Monolithic); simulation.compare(oracle);
+        const std::string name = "close-up spheres, " + std::to_string(records.records) + " corner records, " +
+            std::to_string(records.references) + " refs";
         record(name.c_str(), simulation.last_submission_cycles);
     }
     const std::string report = "{\n  \"profile\": \"N20K-RTL-BENCH-1\",\n  \"clock_hz\": " + std::to_string(kBenchClockHz) + ",\n"

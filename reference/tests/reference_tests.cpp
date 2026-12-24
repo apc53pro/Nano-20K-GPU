@@ -162,9 +162,10 @@ void numeric_tests() {
         v[2].x=40;v[2].y=80;v[2].depth=0.7L;v[2].b=60;
         RenderState s;s.shade=ShadeMode::Gouraud;
         const auto forward=require_triangle(v,s);
-        std::swap(v[1],v[2]);
+        std::swap(v[0],v[1]); // The third corner stays the planes' anchor.
         const auto reverse=require_triangle(v,s);
-        expect(forward.snapped==reverse.snapped,"canonical snapped winding");
+        expect(forward.snapped[0]==reverse.snapped[2] && forward.snapped[1]==reverse.snapped[0] &&
+               forward.snapped[2]==reverse.snapped[1],"canonical snapped winding");
         expect(same_plane(forward.z,reverse.z) && same_plane(forward.r,reverse.r) &&
                same_plane(forward.g,reverse.g) && same_plane(forward.b,reverse.b),"canonical attribute planes");
     });

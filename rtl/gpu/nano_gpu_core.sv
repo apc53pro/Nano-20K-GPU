@@ -180,6 +180,7 @@ module nano_gpu_core #(
     reg last_reference;
     // Compact record reader and triangle setup (nano_record_setup).
     reg [4:0] record_words;                  // still to request
+    reg reference_reserved;                  // a reserved bit was set
     reg record_begin, setup_next;
     wire [4:0] record_burst=record_words>5'd16 ? 5'd16 : record_words;
     wire setup_finished, setup_draw, setup_bad, setup_more;
@@ -468,7 +469,7 @@ module nano_gpu_core #(
         begin
             word_value=0;
             if (index<4) word_value=32'h5550474e;
-            else if(index<8) word_value={(present_reply ? 16'd7 : opcode)|16'h8000,8'd3,8'd0};
+            else if(index<8) word_value={(present_reply ? 16'd7 : opcode)|16'h8000,8'd4,8'd0};
             else if(index<12) word_value={21'd0,reply_payload_bytes};
             else if(index<16) word_value=present_reply ? present_sequence : command_sequence;
             else if(index<20) word_value=epoch;
@@ -549,10 +550,10 @@ module nano_gpu_core #(
         status_snapshot[256 +:32]={24'd0,fault_code};
         status_snapshot[288 +:32]=present_token;
         status_snapshot[448 +:8]=host_fault;
-        capabilities[0 +:32]=32'h20080300;
+        capabilities[0 +:32]=32'h20080400;
         capabilities[32 +:32]=MEMORY_BYTES;
         capabilities[64 +:32]={9'd0,HEAP_BASE};
-        capabilities[96 +:32]=1024; capabilities[128 +:32]=320;
+        capabilities[96 +:32]=1024; capabilities[128 +:32]=100;
         capabilities[160 +:32]=1048576; capabilities[192 +:32]=CORE_HZ;
         capabilities[224 +:32]=HOST_DIVIDER_METADATA; capabilities[256 +:32]=PIXEL_DIVIDER;
         capabilities[288 +:32]=256; capabilities[320 +:32]=2;
@@ -794,7 +795,7 @@ module nano_gpu_core #(
             st_xfer_color<=0; st_xfer_depth<=0; st_row<=0; st_beat<=0; st_tile_x<=0; st_tile_y<=0;
             st_clear_valid<=0; st_clear_pair<=0; st_clear_we<=0; st_clear_addr<=0;
             descriptor_invalid<=0; last_reference<=0;
-            record_words<=0; record_begin<=0; setup_next<=0;
+            record_words<=0; record_begin<=0; reference_reserved<=0; setup_next<=0;
             table_address<=0; list_address<=0; record_address<=0; reference_count<=0; reference_index<=0; references_seen<=0;
             tile_x_index<=0; tile_y_index<=0; tile_index<=0; clear_pair_index<=0; beat<=0; row<=0; transfer_depth<=0;
             packed_word<=0; packed_mask<=0; boot_address<=0;
@@ -853,10 +854,15 @@ module nano_gpu_core #(
                 // reference. An earlier draw or setup can fault before it.
                 record_address<=active_reference_pointer[22:0];
                 record_words<=active_reference_pointer[28:24]; record_begin<=1;
-                if(!valid_heap({9'd0,active_reference_pointer[22:0]},{26'd0,active_reference_pointer[28:24],2'b0},1) ||
-                   active_reference_pointer[23] || (|active_reference_pointer[31:29]) || active_reference_pointer[28:24]==0) raise_fault(3);
+                reference_reserved<=active_reference_pointer[23] || (|active_reference_pointer[31:29]);
                 last_reference<=next_reference_is_last;
             end
+            // The range check works on the registered reference: straight from
+            // memory it was the core's slowest path. A bad reference may have
+            // started one read by now, whose data the fault discards.
+            if(record_begin&&!abort_pending&&!fault_pending&&!foreground_quiet&&
+               (reference_reserved || record_words==0 ||
+                !valid_heap({9'd0,record_address},{26'd0,record_words,2'b0},1))) raise_fault(3);
             // Store engine: every attachment streams one SDRAM word per
             // accepted edge, and the next burst is requested as soon as this
             // one is staged (its completion arrives later, mem3_outstanding).

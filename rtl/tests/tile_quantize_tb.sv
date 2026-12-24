@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 // The rasterizer's reduced-width saturating RNE converters must remain
-// equivalent to a full signed-64 input / 49-bit rounded-integer reference.
+// equivalent to a signed-64 / 49-bit rounded-integer reference of the kept bits.
 module nano_tile_quantize_tb;
     nano_tile_renderer dut();
     reg signed [63:0] value;
@@ -26,14 +26,15 @@ module nano_tile_quantize_tb;
         input signed [63:0] sample;
         reg [23:0] depth, color;
         begin
-            depth=reference_quantize(sample,24'hffffff);
-            color=reference_quantize(sample,24'd255);
-            if(dut.quantize_depth(sample)!==depth)
+            // Plane registers keep 42 depth and 28 color bits, sign-extended.
+            depth=reference_quantize({{22{sample[41]}},sample[41:0]},24'hffffff);
+            color=reference_quantize({{36{sample[27]}},sample[27:0]},24'd255);
+            if(dut.quantize_depth(sample[41:0])!==depth)
                 $fatal(1,"D24 RNE mismatch value=%h actual=%h expected=%h",
-                       sample,dut.quantize_depth(sample),depth);
-            if(dut.quantize_color(sample)!==color[7:0])
+                       sample,dut.quantize_depth(sample[41:0]),depth);
+            if(dut.quantize_color(sample[27:0])!==color[7:0])
                 $fatal(1,"RGB8 RNE mismatch value=%h actual=%h expected=%h",
-                       sample,dut.quantize_color(sample),color[7:0]);
+                       sample,dut.quantize_color(sample[27:0]),color[7:0]);
             checked=checked+1;
         end
     endtask
@@ -68,7 +69,7 @@ module nano_tile_quantize_tb;
             random_bits=random_bits^(random_bits<<17);
             check_value($signed(random_bits));
         end
-        $display("PASS %0d full-width/RNE quantizer vectors",checked);
+        $display("PASS %0d plane-width/RNE quantizer vectors",checked);
         $finish;
     end
 endmodule

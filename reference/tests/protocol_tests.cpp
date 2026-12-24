@@ -127,9 +127,8 @@ TextureDescriptor first_texture(const HostProgram& program, const AppliedProgram
         const auto entry = decode_tile_entry(slice(applied.heap,
             descriptor.tile_table_address + tile * tile_entry_bytes, tile_entry_bytes));
         if (entry.count == 0) continue;
-        const auto record = read_u32(slice(applied.heap, entry.address, 4), 0);
-        const auto bytes = record_bytes_for_kind(read_u32(slice(applied.heap, record, 4), 0));
-        const auto decoded = decode_primitive(slice(applied.heap, record, bytes));
+        const auto record = decode_reference(read_u32(slice(applied.heap, entry.address, 4), 0));
+        const auto decoded = decode_record(slice(applied.heap, record.address, 4 * record.words));
         if (decoded.texture) return *decoded.texture;
     }
     throw std::runtime_error("test program has no textured primitive");
@@ -156,7 +155,7 @@ void byte_tests() {
         expect(bytes == before, "invalid field write mutated bytes");
     });
     run_case("NGPU envelope matches independent byte vector", [] {
-        const std::vector<std::uint8_t> expected{'N', 'G', 'P', 'U', 0, 3, 3, 0,
+        const std::vector<std::uint8_t> expected{'N', 'G', 'P', 'U', 0, 4, 3, 0,
             4, 0, 0, 0, 0x78, 0x56, 0x34, 0x12, 0x01, 0x23, 0x45, 0x67};
         expect(encode_packet(Opcode::WriteHeap, 0x12345678u, {1, 0x23, 0x45, 0x67}) == expected,
                "NGPU header no longer matches published envelope");
@@ -212,6 +211,13 @@ void upload_codec_tests() {
         expect(encode_heap_upload(heap_base, raw).size() == maximum_packet_payload,
                "maximum literal upload no longer fills its exact bounded packet");
     });
+    run_case("the overlap mark is bit 31 of the decoded length", [] {
+        const auto plain = encode_heap_upload(heap_base, {1, 2, 3, 4});
+        const auto marked = encode_heap_upload(heap_base, {1, 2, 3, 4}, true);
+        auto expected = plain; expected[7] = 0x80;
+        expect(marked == expected && decode_heap_upload(marked).overlap && !decode_heap_upload(plain).overlap &&
+               decode_heap_upload(marked).bytes == decode_heap_upload(plain).bytes, "overlap mark changed");
+    });
     run_case("malformed compressed uploads cannot silently truncate or grow their extent", [] {
         auto payload = encode_heap_upload(heap_base, {0x78, 0x56, 0x34, 0x12});
         auto bad = payload; bad.pop_back();
@@ -235,167 +241,179 @@ void upload_codec_tests() {
 }
 
 void record_tests() {
-    run_case("rectangle wire fields have independently checked offsets", [] {
-        Rect rectangle;
-        rectangle.bounds = {-7, 2, 100, 30};
-        rectangle.state = overlay_state({0x12, 0x34, 0x56});
-        rectangle.depth = 0x123456;
-        const auto bytes = encode_primitive(rectangle);
-        expect(bytes.size() == rectangle_record_bytes && read_u32(bytes, 0) == 0x00010201u && read_u32(bytes, 4) == 0 &&
-               read_u32(bytes, 8) == 0x00563412u && read_i32(bytes, 32) == -7 &&
-               read_u32(bytes, 40) == 100 && read_u32(bytes, 64) == 0x123456u,
-               "rectangle differs from packed ABI offsets");
-        expect(std::all_of(bytes.begin() + 68, bytes.end(), [](auto value) { return value == 0; }),
-               "rectangle contains unused geometry payload");
-        const auto decoded = decode_primitive(bytes);
-        expect(encode_primitive(decoded.primitive, decoded.texture) == bytes, "rectangle roundtrip failed");
+    const auto words = [](const std::vector<std::uint8_t>& bytes) {
+        std::vector<std::uint32_t> result;
+        for (std::size_t offset = 0; offset < bytes.size(); offset += 4) result.push_back(read_u32(bytes, offset));
+        return result;
+    };
+    const auto packed_words = [](const std::vector<std::uint32_t>& list) {
+        std::vector<std::uint8_t> result(4 * list.size());
+        for (std::size_t i = 0; i < list.size(); ++i) write_u32(result, 4 * i, list[i]);
+        return result;
+    };
+    using Words = std::vector<std::uint32_t>;
+    run_case("rectangle records match independent words and hold the clipped shape", [=] {
+        Rect rectangle{{-7, 2, 100, 30}, overlay_state({0x12, 0x34, 0x56}), 0x123456};
+        auto bytes = encode_record(rectangle);
+        expect(words(bytes) == Words{0x01563412u, 0x00204000u, 0x01e00640u}, "rectangle words changed");
+        expect(record_bytes(rectangle) == 12, "rectangle size changed");
+        rectangle.state.depth_test = rectangle.state.depth_write = true;
+        rectangle.state.depth_func = DepthFunc::LessEqual;
+        bytes = encode_record(rectangle);
+        expect(words(bytes) == Words{0x81563412u, 0x4020c000u, 0x01e04640u, 0x12345600u}, "rectangle depth words changed");
+        const auto decoded = decode_record(bytes);
+        expect(decoded.primitives.size() == 1 && encode_record(decoded.primitives[0]) == bytes, "rectangle roundtrip failed");
+        rectangle.state.scissor = {std::numeric_limits<int>::min(), 4, 9, std::numeric_limits<int>::max()};
+        const auto scissored = decode_record(encode_record(rectangle));
+        const auto& box = std::get<Rect>(scissored.primitives.at(0)).bounds;
+        expect(box.x0 == 0 && box.y0 == 4 && box.x1 == 9 && box.y1 == 30, "rectangle was not clipped by the host");
+        rectangle.state.scissor = {50, 50, 50, 60};
+        expect(decode_record(encode_record(rectangle)).primitives.empty(), "empty rectangle draws");
     });
-    run_case("line endpoints and sprite origins survive signed packing", [] {
+    run_case("line endpoints, scissor and sprite state match independent words", [=] {
         Line line{{639, 0}, {0, 479}, overlay_state({6, 7, 8}), 777};
-        const auto bytes = encode_primitive(line);
-        expect(bytes.size() == line_record_bytes && read_u32(bytes, 68) == 639 && read_u32(bytes, 72) == 0 &&
-               read_u32(bytes, 80) == 0 && read_u32(bytes, 84) == 479, "line endpoint fields moved");
-        auto decoded = decode_primitive(bytes);
-        const auto& restored = std::get<Line>(decoded.primitive);
-        expect(restored.a == line.a && restored.b == line.b && restored.depth == 777, "line data changed");
+        const auto bytes = encode_record(line);
+        expect(words(bytes) == Words{0x02080706u, 0x000867f8u, 0x1df80008u}, "line words changed");
+        const auto restored = std::get<Line>(decode_record(bytes).primitives.at(0));
+        expect(restored.a == line.a && restored.b == line.b, "line data changed");
+        line.state.scissor = {-5, 10, 700, 20};
+        const auto clipped = words(encode_record(line));
+        expect(clipped.size() == 5 && clipped[0] == 0x22080706u && clipped[1] == 0x000a0000u &&
+               clipped[2] == 0x00140280u && record_bytes(line) == 20, "line scissor words changed");
         auto image = pattern();
         RenderState state = overlay_state(); state.texture = image; state.color_key = 0x1234;
-        Sprite sprite{{-2, -1, 0, 1}, 1, 2, state, 123};
+        state.address_v = AddressMode::Repeat;
+        const Sprite sprite{{-2, -1, 0, 3}, 1, 0, state, 123};
         const TextureDescriptor texture{heap_base, 4, 4, 12};
-        const auto packed = encode_primitive(sprite, texture);
-        expect(packed.size() == sprite_record_bytes, "sprite retained an absent triangle tail");
-        decoded = decode_primitive(packed);
+        expect(words(encode_record(sprite, texture)).at(3) == 0x80004000u, "offscreen sprite is not the empty box");
+        const Sprite visible{{-1, 5, 2, 7}, 1, 2, state, 123};
+        const auto packed = encode_record(visible, texture);
+        expect(words(packed) == Words{0x1bffffffu, 0x44400000u | (heap_base >> 2), 0x00031234u, 0x8020c020u - 0x8000u,
+                                      0x00500000u, 0x00700020u}, "sprite words changed");
+        const auto decoded = decode_record(packed);
         expect(decoded.texture && *decoded.texture == texture, "sprite lost physical texture descriptor");
-        expect(encode_primitive(decoded.primitive, decoded.texture) == packed, "sprite roundtrip failed");
-        const auto& metadata = std::get<Sprite>(decoded.primitive).state.texture;
+        expect(encode_record(decoded.primitives.at(0), decoded.texture) == packed, "sprite roundtrip failed");
+        const auto& metadata = std::get<Sprite>(decoded.primitives[0]).state.texture;
         expect(metadata && metadata->width() == 4 && metadata->pitch_bytes() == 12, "metadata dimensions changed");
         expect_throws([&] { metadata->at(0, 0); }, "decoded descriptor supplied hidden host pixels");
+        auto tinted = visible; tinted.state.shade = ShadeMode::TextureFlatModulate; tinted.state.color = {1, 2, 3};
+        const auto tint = decode_record(encode_record(tinted, texture));
+        const auto& tint_state = std::get<Sprite>(tint.primitives.at(0)).state;
+        expect(tint_state.shade == ShadeMode::TextureFlatModulate && tint_state.color.b == 3, "sprite tint was lost");
     });
-    run_case("all five triangle shading records preserve exact prepared integer planes", [] {
+    run_case("all five triangle shading records decode to the triangle that was drawn", [] {
         auto image = pattern();
+        const std::array<std::size_t, 5> sizes{{28, 40, 72, 72, 84}};
         for (unsigned shade = 0; shade <= 4; ++shade) {
-            auto primitive = triangle(static_cast<ShadeMode>(shade), shade >= 2 ? image : nullptr);
+            const auto primitive = triangle(static_cast<ShadeMode>(shade), shade >= 2 ? image : nullptr);
             const auto texture = shade >= 2 ? std::optional<TextureDescriptor>{{heap_base, 4, 4, 12}} : std::nullopt;
-            const auto packed = encode_primitive(primitive, texture);
-            const auto decoded = decode_primitive(packed);
-            expect(encode_primitive(decoded.primitive, decoded.texture) == packed, "triangle integer record changed");
-            const auto& restored = std::get<Triangle>(decoded.primitive);
-            expect(restored.snapped == primitive.snapped && restored.z.seed == primitive.z.seed &&
-                   restored.q.step_y == primitive.q.step_y && restored.u.seed == primitive.u.seed &&
-                   restored.v.step_x == primitive.v.step_x, "triangle fields were reconstructed or requantized");
-            expect(read_i64(packed, 152) == primitive.z.seed && read_i64(packed, 248) == primitive.q.seed &&
-                   read_i64(packed, 272) == primitive.u.seed && read_i64(packed, 296) == primitive.v.seed,
-                   "documented plane offsets changed");
+            const auto packed = encode_record(primitive, texture);
+            expect(packed.size() == sizes[shade] && record_bytes(primitive) == sizes[shade], "triangle size changed");
+            const auto decoded = decode_record(packed);
+            expect(encode_record(decoded.primitives.at(0), decoded.texture) == packed, "triangle record changed");
+            const auto& restored = std::get<Triangle>(decoded.primitives[0]);
+            const auto same = [](const Plane& a, const Plane& b) {
+                return a.seed == b.seed && a.step_x == b.step_x && a.step_y == b.step_y;
+            };
+            expect(restored.snapped == primitive.snapped && same(restored.z, primitive.z) && same(restored.r, primitive.r) &&
+                   same(restored.g, primitive.g) && same(restored.b, primitive.b) && same(restored.q, primitive.q) &&
+                   same(restored.u, primitive.u) && same(restored.v, primitive.v), "decoded setup differs from the host's");
         }
     });
-    run_case("kind-4 vertex triangles carry vertices and decode to the GPU's setup", [] {
+    run_case("corner triangles match independent words and the GPU's setup", [=] {
         // A right triangle 16 pixels on a side; depth rises 1000 codes along Y.
-        VertexSource source;
+        TriangleSource source;
         source.points = {Point{0, 0}, Point{256, 0}, Point{0, 256}};
         source.depth = {0, 0, 256000};
         RenderState state = overlay_state({1, 2, 3});
         state.depth_test = state.depth_write = true;
-        const auto bytes = encode_vertex_triangle(source, state);
-        expect(bytes.size() == vertex_triangle_record_bytes && read_u32(bytes, 0) == 0x00070204u &&
-               read_u32(bytes, 8) == 0x030201u && read_u32(bytes, 16) == 256u &&
-               read_u32(bytes, 20) == (256u << 16) && read_u32(bytes, 32) == 256000u,
-               "vertex triangle differs from packed ABI offsets");
-        expect(record_bytes_for_kind(read_u32(bytes, 0)) == 64, "kind-4 record size");
-        const auto decoded = decode_primitive(bytes);
-        const auto& triangle = std::get<Triangle>(decoded.primitive);
+        const auto bytes = encode_triangle(source, state);
+        expect(words(bytes) == Words{0x80030201u, 0x4000c000u, 0x00000100u, 0x01000000u, 0, 0, 256000u},
+               "corner triangle words changed");
+        const auto decoded = decode_record(bytes);
+        const auto& triangle = std::get<Triangle>(decoded.primitives.at(0));
         // Gy = 1000*256*256 * 4096 / 65536 = 62.5 codes per pixel in Q16;
         // the seed at pixel (0,0) is floor((8*Gy + 8)/16) = 31.25 codes.
-        expect(decoded.draws && triangle.bounds.x0 == 0 && triangle.bounds.x1 == 16 &&
+        expect(triangle.bounds.x0 == 0 && triangle.bounds.x1 == 16 &&
                triangle.bounds.y1 == 16 && triangle.z.step_x == 0 && triangle.z.step_y == 4096000 &&
-               triangle.z.seed == 2048000, "vertex triangle setup arithmetic changed");
-        expect(encode_primitive(decoded.primitive) == bytes, "vertex triangle roundtrip failed");
+               triangle.z.seed == 2048000, "corner triangle setup arithmetic changed");
         // Reversed winding: culled when requested, otherwise the same triangle.
         auto reversed = source;
-        std::swap(reversed.points[1], reversed.points[2]); std::swap(reversed.depth[1], reversed.depth[2]);
-        const auto swapped = std::get<Triangle>(decode_primitive(encode_vertex_triangle(reversed, state)).primitive);
-        expect(swapped.snapped == triangle.snapped && swapped.z.seed == triangle.z.seed &&
-               swapped.z.step_y == triangle.z.step_y, "negative area was not oriented");
+        std::swap(reversed.points[0], reversed.points[1]); std::swap(reversed.depth[0], reversed.depth[1]);
+        const auto swapped = std::get<Triangle>(decode_record(encode_triangle(reversed, state)).primitives.at(0));
+        expect(swapped.z.seed == triangle.z.seed && swapped.z.step_y == triangle.z.step_y, "negative area was not oriented");
         reversed.cull_negative = true;
-        expect(!decode_primitive(encode_vertex_triangle(reversed, state)).draws, "negative area not culled");
+        expect(words(encode_triangle(reversed, state))[2] == 0x40000000u, "cull bit moved");
+        expect(decode_record(encode_triangle(reversed, state)).primitives.empty(), "negative area not culled");
         auto flat = source; flat.points[2] = flat.points[1];
-        expect(!decode_primitive(encode_vertex_triangle(flat, state)).draws, "zero area drew");
-        for (const auto& [offset, value] : std::array<std::pair<std::size_t, std::uint8_t>, 7>{{
-                 {2, 0x08}, {3, 0x01}, {5, 0x03}, {12 + 1, 0x40}, {12 + 3, 0x20}, {36 + 1, 0x08}, {44, 1}}}) {
-            auto corrupt = bytes; corrupt[offset] |= value;
-            expect_throws([&] { decode_primitive(corrupt); }, "malformed vertex triangle accepted");
-        }
-        // The bounds field is a drawing rectangle (a scissor within the viewport).
-        auto clipped = source; clipped.bounds = {4, 2, 9, 30};
-        const auto clipped_decoded = decode_primitive(encode_vertex_triangle(clipped, state));
-        const auto& narrow = std::get<Triangle>(clipped_decoded.primitive);
-        expect(narrow.bounds.x0 == 4 && narrow.bounds.x1 == 9 && narrow.bounds.y0 == 2 &&
-               narrow.bounds.y1 == 16 && narrow.state.scissor.y1 == 30, "vertex triangle bounds not applied");
-        expect(narrow.z.seed == triangle.z.seed + 4 * triangle.z.step_x + 2 * triangle.z.step_y,
-               "vertex triangle depth depends on its anchor");
-        expect(read_u32(bytes, 36) == (640u << 16) && read_u32(bytes, 40) == (480u << 16), "bounds field offsets");
+        expect(decode_record(encode_triangle(flat, state)).primitives.empty(), "zero area drew");
+        auto clipped_state = state; clipped_state.scissor = {4, 2, 9, 30};
+        const auto clipped = encode_triangle(source, clipped_state);
+        expect(words(clipped).at(1) == 0x00020004u && words(clipped).at(2) == 0x001e0009u, "scissor words changed");
+        const auto narrow = std::get<Triangle>(decode_record(clipped).primitives.at(0));
+        expect(narrow.bounds.x0 == 4 && narrow.bounds.x1 == 9 && narrow.bounds.y0 == 2 && narrow.bounds.y1 == 16 &&
+               narrow.z.seed == triangle.z.seed + 4 * triangle.z.step_x + 2 * triangle.z.step_y,
+               "triangle scissor not applied, or depth depends on its anchor");
+        source.points[0].x = maximum_point + 1;
+        expect_throws([&] { encode_triangle(source, state); }, "corner outside the Q4 range accepted");
     });
-    run_case("reserved and malformed primitive fields cannot enter execution", [] {
-        const auto original = encode_primitive(Rect{{1, 2, 3, 4}, overlay_state(), 0});
-        for (const auto offset : std::array<std::size_t, 4>{3, 11, 15, 76}) {
-            auto corrupt = original; corrupt[offset] = 0xff;
-            expect_throws([&] { decode_primitive(corrupt); }, "reserved primitive field accepted");
-        }
-        auto corrupt = original; corrupt[0] = 5;
-        expect_throws([&] { decode_primitive(corrupt); }, "unknown primitive kind accepted");
-        corrupt = original; corrupt[1] = 1;
-        expect_throws([&] { decode_primitive(corrupt); }, "unknown primitive version accepted");
-        corrupt = original; corrupt.pop_back();
-        expect_throws([&] { decode_primitive(corrupt); }, "truncated primitive accepted");
-        auto textured = encode_primitive(triangle(ShadeMode::TextureReplace, pattern()),
-                                          TextureDescriptor{heap_base, 4, 4, 12});
-        write_u32(textured, 48, 0);
-        expect_throws([&] { decode_primitive(textured); }, "texture attachment alias accepted");
-        textured = encode_primitive(triangle(ShadeMode::TextureReplace, pattern()),
-                                      TextureDescriptor{heap_base, 4, 4, 12});
-        write_u32(textured, 52, 3);
-        expect_throws([&] { decode_primitive(textured); }, "NPOT shader texture accepted");
+    run_case("a strip record holds two triangles that share corners and planes", [=] {
+        TriangleStrip strip;
+        strip.points = {Point{0, 0}, Point{256, 0}, Point{0, 256}, Point{256, 256}};
+        strip.colors = {Color{255, 0, 0}, Color{0, 255, 0}, Color{0, 0, 255}, Color{9, 8, 7}};
+        strip.cull_negative = true;
+        auto state = overlay_state(); state.shade = ShadeMode::Gouraud;
+        const auto bytes = encode_strip(strip, state);
+        expect(words(bytes) == Words{0x44000000u, 0x00004000u, 0x40000100u, 0x01000000u, 0x01000100u,
+                                     0xffu, 0xff00u, 0xff0000u, 0x070809u}, "strip words changed");
+        const auto decoded = decode_record(bytes);
+        expect(decoded.primitives.size() == 2, "strip lost its second triangle to its winding");
+        Pass pass; pass.primitives = decoded.primitives;
+        Renderer renderer; renderer.render(pass);
+        expect(renderer.statistics().color_writes == 256, "strip halves leave a gap or overlap");
+        std::swap(strip.points[1], strip.points[2]);
+        expect(decode_record(encode_strip(strip, state)).primitives.empty(), "reversed strip not culled");
     });
-    run_case("short 2D records preserve full signed geometry and reject implicit or legacy tails", [] {
-        const auto minimum = std::numeric_limits<std::int32_t>::min();
-        const auto maximum = std::numeric_limits<std::int32_t>::max();
-        auto state = overlay_state({17, 31, 53});
-        state.scissor = {minimum, maximum, maximum, minimum};
-        Rect rect{{minimum, -27, maximum, 33}, state, 0xffffff};
-        auto image = pattern();
-        auto sprite_state = state; sprite_state.texture = image;
-        Sprite sprite{{minimum, 0, minimum, 1}, maximum, maximum, sprite_state, 0x123456};
-        const std::array<Primitive, 4> primitives{{rect,
-            Line{{639, 479}, {0, 0}, state, 0x654321}, sprite,
-            triangle(ShadeMode::Flat)}};
-        const std::array<std::size_t, 4> expected_sizes{{80, 88, 80, 320}};
-        for(std::size_t i = 0; i < primitives.size(); ++i) {
-            const auto texture = i == 2 ? std::optional<TextureDescriptor>{{heap_base, 4, 4, 12}} : std::nullopt;
-            const auto bytes = encode_primitive(primitives[i], texture);
-            expect(bytes.size() == expected_sizes[i] && record_bytes(primitives[i]) == expected_sizes[i] &&
-                   record_bytes_for_kind(read_u32(bytes, 0)) == expected_sizes[i], "kind-specific exact extent changed");
-            const auto decoded = decode_primitive(bytes);
-            expect(encode_primitive(decoded.primitive, decoded.texture) == bytes, "signed short-prefix fields changed");
-            auto corrupt = bytes; corrupt.pop_back();
-            expect_throws([&] { decode_primitive(corrupt); }, "truncated exact record accepted");
-            corrupt = bytes; corrupt.push_back(0);
-            expect_throws([&] { decode_primitive(corrupt); }, "zero trailing byte accepted as a record field");
-            corrupt = bytes; corrupt[1] = 1;
-            expect_throws([&] { decode_primitive(corrupt); }, "obsolete record version accepted");
-            if(i < 3) {
-                corrupt = bytes; corrupt.resize(320, 0);
-                expect_throws([&] { decode_primitive(corrupt); }, "legacy full-length 2D record accepted");
-                corrupt.back() = 0xff;
-                expect_throws([&] { decode_primitive(corrupt); }, "stale tail altered the typed short record");
-            }
-        }
-        const auto decoded_rect = std::get<Rect>(decode_primitive(encode_primitive(rect)).primitive);
-        expect(decoded_rect.bounds.x0 == minimum && decoded_rect.bounds.x1 == maximum &&
-               decoded_rect.state.scissor.y0 == maximum && decoded_rect.state.scissor.y1 == minimum,
-               "rectangle/scissor endpoints were narrowed before clipping");
-        const auto decoded_sprite = std::get<Sprite>(decode_primitive(encode_primitive(sprite,
-            TextureDescriptor{heap_base, 4, 4, 12})).primitive);
-        expect(decoded_sprite.source_x == maximum && decoded_sprite.source_y == maximum,
-               "empty sprite lost its accepted full-width positive origin");
+    run_case("plane words round to 28-bit mantissas with a shift", [] {
+        expect(scaled_value(0) == 0 && scaled_value(7) == 0 && scaled_value(8) == 16 && scaled_value(-8) == -16 &&
+               scaled_value(-7) == 0, "small plane values round differently");
+        const auto largest = (std::int64_t{1} << 27) - 1;
+        expect(scaled_value(largest * 16) == largest * 16 && scaled_value(largest * 16 + 8) == (std::int64_t{1} << 31) &&
+               scaled_value(-(largest * 32768)) == -(largest * 32768), "plane mantissa limits changed");
+        expect_throws([] { scaled_value(std::int64_t{1} << 42); }, "oversized plane value accepted");
+    });
+    run_case("malformed records and references cannot enter execution", [=] {
+        const auto rejected = [&](Words list, std::size_t index, std::uint32_t bits, const char* message) {
+            list.at(index) ^= bits;
+            expect_throws([&] { decode_record(packed_words(list)); }, message);
+        };
+        const auto rect = words(encode_record(Rect{{1, 2, 3, 4}, overlay_state(), 0}));
+        for (const std::uint32_t bit : {26u, 27u, 28u, 29u, 30u, 31u})
+            rejected(rect, 0, 1u << bit, "rectangle with a foreign header bit accepted");
+        rejected(rect, 1, 1u << 15, "depth test without a depth word accepted");
+        rejected(rect, 2, 3u << 14, "unknown depth function accepted");
+        rejected(rect, 2, 1u << 31, "reserved second-point bit accepted");
+        TriangleSource source; source.points = {Point{0, 0}, Point{256, 0}, Point{0, 256}};
+        auto state = overlay_state(); state.scissor = {1, 1, 5, 5};
+        const auto corner = words(encode_triangle(source, state));
+        rejected(corner, 5, 1u << 14, "reserved third-point bit accepted");
+        rejected(corner, 1, 1u << 10, "wide scissor X accepted");
+        rejected(corner, 2, 1u << 25, "wide scissor Y accepted");
+        rejected(corner, 0, 1u << 26, "missing fourth corner accepted");
+        const auto textured = words(encode_record(triangle(ShadeMode::TextureReplace, pattern()),
+                                                  TextureDescriptor{heap_base, 4, 4, 12}));
+        rejected(textured, 1, 1u << 31, "reserved texture bit accepted");
+        rejected(textured, 1, heap_base >> 2, "texture attachment alias accepted");
+        rejected(textured, 2, 3u << 16, "undersized texture pitch accepted");
+        auto bytes = packed_words(rect); bytes.pop_back();
+        expect_throws([&] { decode_record(bytes); }, "truncated record accepted");
+        bytes = packed_words(rect); bytes.resize(16);
+        expect_throws([&] { decode_record(bytes); }, "record with a trailing word accepted");
+        const auto reference = encode_reference(heap_base + 8, 12);
+        expect(reference == ((3u << 24) | (heap_base + 8)) && decode_reference(reference).words == 3, "reference changed");
+        for (const std::uint32_t bad : {reference | 1u, reference | (1u << 23), reference | (1u << 29), heap_base,
+                                       (4u << 24) | (memory_bytes - 8), 3u << 24})
+            expect_throws([&] { decode_reference(bad); }, "malformed record reference accepted");
     });
     run_case("pass descriptors and tile entries validate exact sizes and extents", [] {
         PassDescriptor pass{1, LoadOp::Load, LoadOp::Clear, 0x9abc, 0x654321, heap_base};
@@ -514,14 +532,16 @@ void program_tests() {
             if (entry.count == 0) continue;
             const auto addresses = slice(applied.heap, entry.address, entry.count * 4u);
             for (std::size_t item = 0; item < expected_bins[tile].size(); ++item) {
-                const auto address = read_u32(addresses, 4u * item);
+                const auto reference = decode_reference(read_u32(addresses, 4u * item));
+                const auto address = reference.address;
                 unique_records.insert(address);
                 const auto index = expected_bins[tile][item];
                 const auto expected_texture = (index < 2 || index == 4) ? std::optional<TextureDescriptor>{texture} : std::nullopt;
                 const auto bytes = record_bytes(pass.primitives[index]);
-                expect(slice(applied.heap, address, bytes) == encode_primitive(pass.primitives[index], expected_texture),
+                expect(bytes == 4 * reference.words &&
+                       slice(applied.heap, address, bytes) == encode_record(pass.primitives[index], expected_texture),
                        "compiled list reordered or duplicated the wrong primitive");
-                const auto decoded = decode_primitive(slice(applied.heap, address, bytes));
+                const auto decoded = decode_record(slice(applied.heap, address, bytes));
                 if (expected_texture) expect(decoded.texture && *decoded.texture == texture, "shared texture was uploaded twice");
             }
         }

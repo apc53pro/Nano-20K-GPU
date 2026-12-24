@@ -9,35 +9,24 @@ module nano_tile_rectangle_pair_tb;
     localparam [2:0] COLOR = 3'b001, TEST = 3'b010, DEPTH = 3'b100;
     localparam [1:0] LESS = 0, LEQUAL = 1, ALWAYS = 2;
 
-    reg clk = 0, reset = 0, cmd_word_we = 0, cmd_valid = 0, pix_re = 0;
+    reg clk = 0, reset = 0, begin_record = 0, word_valid = 0, word_last = 0, pix_re = 0;
+    reg [31:0] word_data = 0;
+    wire [4:0] tile_x = ORIGIN_X / 32;
+    wire [3:0] tile_y = ORIGIN_Y / 32;
     reg [1:0] pix_we = 0;
     wire pix_write_pair = 0;
-    reg [6:0] cmd_word_index = 0;
-    reg [31:0] cmd_word_data = 0;
-    wire [9:0] cmd_tile_x = ORIGIN_X;
-    wire [8:0] cmd_tile_y = ORIGIN_Y;
     reg [9:0] pix_addr = 0, pix_raddr = 0;
     reg [31:0] pix_color = 0;
     reg [23:0] pix_depth = 0;
-    wire cmd_ready, busy, done, fault, pix_rvalid;
+    wire done, bad, busy, fault, pix_rvalid;
     wire [31:0] pix_rcolor;
     wire [23:0] pix_rdepth;
-    wire tex_flush = 0, tex_cfg_ready = 1, tex_req_ready = 1;
-    wire tex_rsp_valid = 0, tex_fault = 0;
-    wire [15:0] tex_rsp_texel = 0;
-    wire [5:0] tex_rsp_tag = 0;
-    wire tex_cfg_valid, tex_cfg_repeat_u, tex_cfg_repeat_v;
-    wire [22:0] tex_cfg_base, tex_cfg_pitch;
-    wire [10:0] tex_cfg_width, tex_cfg_height;
-    wire tex_req_valid, tex_rsp_ready;
-    wire signed [31:0] tex_req_x, tex_req_y;
-    wire [5:0] tex_req_tag;
- // Second attachment set and store port: unused here, drawing in set 0.
- reg draw_set=0,st_re=0,st_write_pair=0;reg [1:0] st_we=0;reg [9:0] st_raddr=0,st_addr=0;
- reg [31:0] st_color=0;reg [23:0] st_depth=0;wire [31:0] st_rcolor;wire [23:0] st_rdepth;
-    nano_tile_renderer dut(.*);
+    wire tex_cfg_valid, tex_req_valid;
+    tile_draw_unit dut(.tex_cfg_ready(1'b1),.tex_cfg_base(),.tex_cfg_width(),.tex_cfg_height(),.tex_cfg_pitch(),
+        .tex_cfg_repeat_u(),.tex_cfg_repeat_v(),.tex_req_ready(1'b1),.tex_req_x(),.tex_req_y(),.tex_req_tag(),
+        .tex_rsp_valid(1'b0),.tex_rsp_ready(),.tex_rsp_texel(16'd0),.tex_rsp_tag(6'd0),.tex_fault(1'b0),.*);
 
-    reg [31:0] record [0:19];
+    reg [31:0] record [0:5];
     reg [15:0] expected_color [0:1023];
     reg [23:0] expected_depth [0:1023];
     integer case_count = 0, checked_pixels = 0, paired_issues = 0;
@@ -68,7 +57,7 @@ module nano_tile_rectangle_pair_tb;
     task automatic inspect_tile;
         integer address, even_address;
         begin
-            if (!cmd_ready || busy || fault)
+            if (!dut.cmd_ready || busy || fault)
                 $fatal(1, "attachment inspection before rectangle retirement");
             pix_re = 1;
             for (address = 0; address < 1024; address = address + 1) begin
@@ -94,40 +83,35 @@ module nano_tile_rectangle_pair_tb;
         input [2:0] flags,
         input [1:0] depth_func,
         input [23:0] rgb, depth);
-        integer word_index;
         begin
-            for (word_index = 0; word_index < 20; word_index = word_index + 1)
-                record[word_index] = 0;
-            record[0] = {13'b0, flags, 8'd2, 8'd1};
-            record[1] = {22'b0, depth_func, 8'b0};
-            record[2] = {8'b0, rgb};
-            record[4] = sx0;
-            record[5] = sy0;
-            record[6] = sx1;
-            record[7] = sy1;
-            record[8] = x0;
-            record[9] = y0;
-            record[10] = x1;
-            record[11] = y1;
-            record[16] = {8'b0, depth};
+            // The host clips a rectangle's left and top edges at zero.
+            record[0] = {8'ha1, rgb};           // depth word, scissor, rectangle
+            record[1] = {7'b0, sy0[8:0], 6'b0, sx0[9:0]};
+            record[2] = {7'b0, sy1[8:0], 6'b0, sx1[9:0]};
+            record[3] = (y0 < 0 ? 0 : y0) * 32'h100000 + (x0 < 0 ? 0 : x0) * 16;
+            record[3][14] = flags[0]; record[3][15] = flags[1]; record[3][30] = flags[2];
+            record[4] = y1 * 32'h100000 + x1 * 16;
+            record[4][15:14] = depth_func;
+            record[5] = {depth, 8'b0};
         end
     endtask
 
     task automatic launch;
         integer word_index;
         begin
-            if (!cmd_ready)
-                $fatal(1, "rectangle command launched while renderer occupied");
-            cmd_word_we = 1;
-            for (word_index = 0; word_index < 20; word_index = word_index + 1) begin
-                cmd_word_index = word_index;
-                cmd_word_data = record[word_index];
+            if (busy || !dut.cmd_ready)
+                $fatal(1, "rectangle record launched while renderer occupied");
+            begin_record = 1;
+            tick();
+            begin_record = 0;
+            word_valid = 1;
+            for (word_index = 0; word_index < 6; word_index = word_index + 1) begin
+                word_data = record[word_index];
+                word_last = word_index == 5;
                 tick();
             end
-            cmd_word_we = 0;
-            cmd_valid = 1;
-            tick();
-            cmd_valid = 0;
+            word_valid = 0;
+            word_last = 0;
         end
     endtask
 
@@ -173,14 +157,14 @@ module nano_tile_rectangle_pair_tb;
             elapsed = 0;
             raster_edges = 0;
             while (!done && !fault && elapsed < 1100) begin
-                if (dut.state == RASTER)
+                if (dut.renderer.state == RASTER)
                     raster_edges = raster_edges + 1;
                 if (tex_req_valid || tex_cfg_valid)
                     $fatal(1, "untextured rectangle touched the texture interface");
                 tick();
                 elapsed = elapsed + 1;
             end
-            if (!done || fault || busy)
+            if (!done || bad || fault || busy)
                 $fatal(1, "rectangle case %0d failed to retire", case_count);
             if (raster_edges != expected_raster)
                 $fatal(1, "rectangle case %0d used %0d raster clocks, expected %0d for %0d samples",
@@ -260,34 +244,34 @@ module nano_tile_rectangle_pair_tb;
             COLOR | DEPTH, ALWAYS, 24'hdedac7, 24'h012456);
         launch();
         wait_edges = 0;
-        while (!dut.pending && !fault && !done && wait_edges < 32) begin
+        while (!dut.renderer.pending && !fault && !done && wait_edges < 32) begin
             tick();
             wait_edges = wait_edges + 1;
         end
-        if (!dut.pending || fault || done)
+        if (!dut.renderer.pending || fault || done)
             $fatal(1, "did not reach the active rectangle retirement stage");
         reset_tile();
         inspect_tile();
 
-        // Invalid present fields must fault before either lane can write.
+        // A malformed record must be refused before either lane can write.
         record_rectangle(610, 450, 612, 451, 0, 0, 640, 480,
             COLOR | DEPTH, ALWAYS, 24'hd1e2f3, 24'h789456);
-        record[19] = 1;
+        record[4][31] = 1;
         launch();
         wait_edges = 0;
-        while (!fault && !done && wait_edges < 32) begin
+        while (!done && wait_edges < 32) begin
             tick();
             wait_edges = wait_edges + 1;
         end
-        if (!fault || done)
-            $fatal(1, "invalid rectangle prefix was accepted");
+        if (!done || !bad)
+            $fatal(1, "invalid rectangle record was accepted");
         reset_tile();
         inspect_tile();
 
         // Draw again directly over both preserved lanes after recovery.
         submit_rectangle(610, 450, 612, 451, 0, 0, 640, 480,
             COLOR | DEPTH, ALWAYS, 24'h699bee, 24'h123abc);
-        $display("PASS rectangle pairs: cases%0d pixels%0d paired%0d reset1 fault1",
+        $display("PASS rectangle pairs: cases%0d pixels%0d paired%0d reset1 malformed1",
             case_count, checked_pixels, paired_issues);
         $finish;
     end

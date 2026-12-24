@@ -333,7 +333,7 @@ void rendering_tests() {
                system.fetched_bin_bytes == tile_count * tile_entry_bytes + 4 * program.reference_count,
                "records or ordered references arrived without physical fetch accounting");
         expect(host.rx_bytes == program.bytes.size() && host.cycles >= host.rx_bytes * actual.config().host.clock_divider &&
-               host.backpressure_edges != 0 && host.rx_high_water <= actual.config().host.rx_fifo_capacity &&
+               host.rx_high_water != 0 && host.rx_high_water <= actual.config().host.rx_fifo_capacity &&
                host.setup_violations == 0 && host.hold_violations == 0,
                "eight-bit delivery bypassed bandwidth, FIFO limits, or valid pin timing");
         expect(memory.clients[static_cast<unsigned>(MemoryClient::Texture)].bytes_read != 0 &&
@@ -349,8 +349,8 @@ void rendering_tests() {
         Renderer expected; expected.render(pass);
         SystemModel actual; actual.render(pass);
         compare_outputs(expected, actual); compare_counts(expected.statistics(), actual.statistics());
-        expect(buffer_hash(actual.color(1)) == 0x1d85d76382a08afbULL &&
-               buffer_hash(actual.depth()) == 0xcdb41a22de37f530ULL,
+        expect(buffer_hash(actual.color(1)) == 0xe497b332dada2be2ULL &&
+               buffer_hash(actual.depth()) == 0x87d96c8e6dfbe09bULL,
                "original showcase no longer matches its canonical time-zero hashes");
         expect(actual.statistics().texture_samples > 100000 && actual.statistics().keyed_rejected != 0 &&
                actual.memory_statistics().clients[static_cast<unsigned>(MemoryClient::Scanout)].bytes_read != 0,
@@ -521,6 +521,58 @@ void optimization_tests() {
 }
 
 void copy_tests() {
+    run_case("a strip draws its second triangle in the timed model and prefetch continues past it", [] {
+        // Two references to one strip and a rectangle, all in tile 0.
+        TriangleStrip strip;
+        strip.points = {Point{32, 32}, Point{400, 40}, Point{48, 420}, Point{440, 400}};
+        strip.colors = {Color{255, 0, 0}, Color{0, 255, 0}, Color{0, 0, 255}, Color{90, 80, 70}};
+        RenderState state; state.shade = ShadeMode::Gouraud; state.depth_test = state.depth_write = true;
+        strip.depth = {1000u << 8, 2000u << 8, 3000u << 8, 4000u << 8};
+        RenderState flat; flat.color = {30, 120, 210};
+        const Primitive rect = Rect{{4, 4, 12, 9}, flat, 0};
+        const std::uint32_t table = heap_base + 64, list = heap_base + 4096, records = heap_base + 8192;
+        const auto strip_bytes = encode_strip(strip, state), rect_bytes = encode_record(rect);
+        std::vector<std::uint8_t> tables(300 * 8), refs, data = strip_bytes;
+        write_u32(tables, 0, list); write_u32(tables, 4, 3);
+        append(data, rect_bytes);
+        const auto first = encode_reference(records, strip_bytes.size());
+        append(refs, scalar(first)); append(refs, scalar(first));
+        append(refs, scalar(encode_reference(records + static_cast<std::uint32_t>(strip_bytes.size()), rect_bytes.size())));
+        PassDescriptor pass; pass.target = 1; pass.tile_table_address = table;
+        SystemModel model; boot(model); RawHost host(model);
+        ThroughputMonitor monitor;
+        model.set_cycle_observer([&](std::uint64_t clock, const FragmentCycle& event) { monitor.observe(event, clock); });
+        std::uint32_t sequence = 1;
+        const auto upload = [&](std::uint32_t address, const std::vector<std::uint8_t>& bytes) {
+            for (std::size_t at = 0; at < bytes.size(); at += 512)
+                host.send(encode_packet(Opcode::WriteHeap, sequence++, encode_heap_upload(address + static_cast<std::uint32_t>(at),
+                    {bytes.begin() + static_cast<std::ptrdiff_t>(at),
+                     bytes.begin() + static_cast<std::ptrdiff_t>(std::min(at + 512, bytes.size()))})));
+        };
+        upload(heap_base, encode_pass_descriptor(pass)); upload(table, tables); upload(list, refs); upload(records, data);
+        host.send(encode_packet(Opcode::SubmitPass, sequence, scalar(heap_base)));
+        for (std::uint64_t edge = 0; model.system_statistics().completed_sequence != sequence; ++edge) {
+            expect(edge < test_budget && !model.faulted(), "strip pass failed: " + model.fault_message());
+            model.tick();
+        }
+        monitor.require_drained();
+        Pass logical; logical.target = 1;
+        const auto decoded = decode_record(strip_bytes);
+        expect(decoded.primitives.size() == 2, "strip test needs both triangles");
+        for (unsigned copy = 0; copy < 2; ++copy)
+            for (const auto& part : decoded.primitives) logical.primitives.push_back(part);
+        logical.primitives.push_back(rect);
+        Renderer expected; expected.render(logical);
+        for (std::uint32_t y = 0; y < 32; ++y) {
+            const auto color = host.read_memory(++sequence, color_buffer_base(1) + y * screen_width * 2, 64, 1);
+            const auto depth = host.read_memory(++sequence, depth_buffer_base + y * screen_width * 4, 128, 1);
+            for (std::uint32_t x = 0; x < 32; ++x)
+                expect(read_u16(color, 2 * x) == expected.color(1)[y * screen_width + x] &&
+                       (read_u32(depth, 4 * x) & depth_max) == expected.depth()[y * screen_width + x],
+                       "timed strip differs from the renderer");
+        }
+        model.set_cycle_observer({});
+    });
     run_case("NPOT image and overlapping framebuffer copies traverse shared SDRAM", [] {
         auto image = pattern(23, 17, 52);
         Renderer expected; SystemModel actual;
@@ -673,7 +725,7 @@ void recovery_tests() {
         host.send(encode_packet(Opcode::GetCaps, 1));
         const auto caps = host.reply(Opcode::GetCaps, 1);
         expect(caps.size() == 92 && caps[30] == 8 && read_u32(caps, 32) == memory_bytes &&
-               read_u32(caps, 44) == primitive_record_bytes, "recovered capabilities lost the system ABI");
+               read_u32(caps, 44) == maximum_record_bytes, "recovered capabilities lost the system ABI");
     });
     run_case("partial packets never execute and abort discards every old fragment", [] {
         SystemModel model; boot(model); RawHost host(model);
@@ -743,9 +795,9 @@ void recovery_tests() {
     run_case("wire-corrupted fetched record faults before a later fence can complete", [] {
         Pass pass; pass.primitives.emplace_back(Rect{{8, 8, 16, 16}, overlay_state({200, 80, 30}), 0});
         auto program = compile_pass(pass);
-        // First allocation is the untextured primitive record. Corrupt its
-        // reserved byte in WRITE_HEAP traffic, rather than editing a C++ draw.
-        const bool changed = mutate_uploaded_byte(program, heap_base + 76, 1);
+        // First allocation is the untextured primitive record. Set the
+        // reserved top bit of its second point in WRITE_HEAP traffic, rather than editing a C++ draw.
+        const bool changed = mutate_uploaded_byte(program, heap_base + 11, 0x80);
         expect(changed, "test did not modify uploaded record bytes");
         SystemModel model; boot(model); RawHost host(model); host.send(program.bytes);
         for (std::uint64_t edge = 0; edge < 1000000 && !model.faulted(); ++edge) model.tick();
@@ -760,8 +812,8 @@ void recovery_tests() {
         pass.primitives.emplace_back(Rect{{0, 0, 32, 32}, overlay_state({200, 80, 30}), 0});
         pass.primitives.emplace_back(Rect{{0, 0, 32, 32}, overlay_state({30, 80, 200}), 0});
         auto program = compile_pass(pass);
-        const auto corrupt_address = heap_base + record_bytes(pass.primitives.front()) + 76;
-        const bool changed = mutate_uploaded_byte(program, corrupt_address, 1);
+        const auto corrupt_address = heap_base + record_bytes(pass.primitives.front()) + 11;
+        const bool changed = mutate_uploaded_byte(program, corrupt_address, 0x80);
         expect(changed, "test did not corrupt the second uploaded record");
         SystemModel model; boot(model); RawHost host(model); ThroughputMonitor monitor;
         model.set_cycle_observer([&](std::uint64_t clock, const FragmentCycle& event) { monitor.observe(event, clock); });

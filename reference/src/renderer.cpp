@@ -93,8 +93,9 @@ void validate_primitive(const Primitive& primitive) {
             check_constant_depth(item.depth);
             if constexpr (std::is_same_v<T, Sprite>) {
                 if (item.state.shade != ShadeMode::Flat &&
-                    item.state.shade != ShadeMode::TextureReplace) {
-                    throw std::invalid_argument("sprite shading is raw replacement");
+                    item.state.shade != ShadeMode::TextureReplace &&
+                    item.state.shade != ShadeMode::TextureFlatModulate) {
+                    throw std::invalid_argument("sprite takes a flat tint or none");
                 }
                 check_texture(item.state);
                 const auto width = static_cast<std::int64_t>(item.bounds.x1) -
@@ -214,6 +215,7 @@ void fragment(const Primitive& primitive, int x, int y, Statistics& statistics,
                     return;
                 }
                 result = expand_rgb565(texel);
+                if (state.shade == ShadeMode::TextureFlatModulate) result = modulate(result, state.color);
             }
         }
         // All inputs and rejection decisions precede either attachment write.

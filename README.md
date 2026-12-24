@@ -32,8 +32,9 @@ and historical measurements.
 
 The feature baseline is 640×480 RGB565 video through the HDMI connector,
 hardware triangle rasterization, perspective-correct textures, two color
-framebuffers, at least 24-bit depth, shading, and 2D drawing. The RP2350 performs
-triangle setup initially and communicates over an 8-bit parallel bus. A rendering
+framebuffers, at least 24-bit depth, shading, and 2D drawing. The GPU sets up
+triangles from their corners; the RP2350 transforms and clips geometry, prepares
+texture planes and communicates over an 8-bit parallel bus. A rendering
 rate of one pixel per core cycle is the design target. The modeled warm-cache
 textured path now meets that cadence in controlled resident-tile tests;
 complete-system throughput and FPGA timing are qualified separately.
@@ -58,34 +59,33 @@ pipelined SDRAM controller and the SKIP pass flag (the user measured
 `demo_3d_engine6` at a stable 60 fps); **GPU triangle setup** for 64-byte
 kind-4 vertex triangles (feature bit 8); **early SDRAM command release** with
 overlapped tile stores; and **row exit** with **overlapped PRESENT**. The
-current RTL adds protocol 0.3 short 2D records, paired RGB565 tile transfers,
-two tile attachment sets, a 128-line texture cache, faster kind-4 and
-prepared-triangle setup, host-clipped COPY and the 58.5 MHz core clock.
+next one added short 2D records, paired RGB565 tile transfers, two tile
+attachment sets, a 128-line texture cache, faster triangle setup, host-clipped
+COPY and the 58.5 MHz core clock. The current image (protocol 0.4) replaces
+every draw record with a [compact one](docs/hardware/compact-records.md) of 12
+to 100 bytes and **accepts uploads while it draws**.
 
-The repository image is the image the board runs. It was built with **Gowin
+**The repository image has not run on a board yet.** It was built with **Gowin
 EDA V1.9.8.11** at placement option 1 and routing option 2 (`make tang20k`).
 The open-source flow's image failed the host address latch on the board, and
 `AGENTS.md` records this exception and the gate it cannot meet. The signed
-V1.9.11.03 is also installed; on the current RTL its best route reached
-58.533 MHz against 58.749 MHz, and the user keeps the faster one. The
+V1.9.11.03 reached 59.859 MHz at best on these sources, and the user keeps the
+faster one. The
 [board report](docs/hardware/tang20k-board.json) verifies every package pin
-and meets every required clock: the core reaches an estimated 58.749 MHz
-against 58.5 MHz, the host pads 33.759 MHz and the pixel clock 75.240 MHz
+and meets every required clock: the core reaches an estimated 69.057 MHz
+against 58.5 MHz, the host pads 29.833 MHz and the pixel clock 84.488 MHz
 against 25.2 MHz. The only negative-slack paths are six listed reset-release
 paths. The host-pad timing constraints the build used are committed in
 `scripts/build-tang20k.py`, and every build input the report records matches
-the committed sources. The image places **19,620/20,736 logic (Gowin count,
-95%)**, **9,331 registers**, **42/46 BSRAM** and 63% DSP, so little logic is
-left for new features. The [GPU documentation](GPU_DOCUMENTATION/) describes
+the committed sources. The image places **16,482/20,736 logic (Gowin count,
+80%)**, **8,250 registers**, **40/46 BSRAM** and 61% DSP. The [GPU documentation](GPU_DOCUMENTATION/) describes
 the local builds, measurements and earlier images.
 
 The image is **7,264,137 bytes**, SHA-256
-`9d7f27140526d57bdccf491116fda53bd936ffe4b2b0e32cee6046618e167c47`. On
-2026-12-06 it was written to the Tang's SPI flash with the signed standalone
-Gowin Programmer V1.9.12.04 and verified; the FPGA reloaded it (status
-`0x6020`, user code `0x522F`), and with the RP2350 the user reported that it
-works correctly. It needs the 0.3 firmware and draw SDK. The 50.4 MHz image
-`2bb16f28…aee57f` is the fallback. Its
+`dc4286948ede2e843edcdaba2db8445526d4af02a8a968e693afbf35a8ef5d35`. It needs
+firmware API 1.22, its draw SDK and rebuilt GPU programs. The board still runs
+the previous image, `9d7f2714…167c47` (protocol 0.3, in commit `b1ca259`),
+which works with the 0.3 firmware and is the fallback. The new image's
 [structural file check](docs/hardware/tang20k-bitstream-check.json) and
 [functional evidence](docs/hardware/tang20k-functional.json) accompany the
 board report. External electrical margins remain unqualified.
@@ -237,13 +237,13 @@ and UV delay payloads use native RAM; command execution reads its owned packet
 lease without duplicating the payload prefix. The private exact integer-texel
 UV path has 19 enabled-edge latency and initiation interval one; the generic
 full-Q16 arithmetic module remains separate at 26 edges. Rendering features
-are preserved. The current **`N20K-SYS-0.3`** CPU ABI uses one lossless encoded
+are preserved. The current **`N20K-SYS-0.4`** CPU ABI uses one lossless encoded
 upload format for every resource. Literal words belong to that same encoding;
-there is no old 0.1 packet path or uncompressed upload fallback. The decoder
-shares the existing registers, staging RAM and SDRAM-write engine. Host software
-must be rebuilt for 0.3. Rectangle and sprite records now use 80 decoded
-bytes, and line records use 88. The earlier released image still requires
-0.2 host software. The [0.2 unified-upload regression](docs/benchmarks/rtl-unified-upload.json)
+there is no uncompressed upload fallback. The decoder shares the existing
+registers, staging RAM and SDRAM-write engine. Version 0.4 replaces all draw
+records with one [compact format](GPU_DOCUMENTATION/GPU_CONTROL.md#6-draw-records)
+of 12 to 100 bytes and lets marked uploads run while a pass draws; host software
+must be rebuilt for it. The [0.2 unified-upload regression](docs/benchmarks/rtl-unified-upload.json)
 records exact rendering parity, 22.9–41.8% fewer serialized request bytes and
 0.4–3.7% more submission cycles in the sampled scenes. This is a bandwidth
 improvement, not a demonstrated FPS improvement.

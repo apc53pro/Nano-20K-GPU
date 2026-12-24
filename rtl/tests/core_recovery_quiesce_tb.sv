@@ -21,13 +21,15 @@ module nano_core_recovery_quiesce_tb;
     integer physical_reads=0,physical_writes=0,quiet_upload_payloads=0;
     reg record_mode=0,record_response_valid=0,record_response_last=0,record_response_done=0;
     reg [31:0] record_response_data=0;
-    integer record_input_index=0,record_words_written=0,record_words_accepted=0;
+    integer record_words_written=0,record_words_accepted=0,record_lasts=0;
     reg expected_record_valid=0;
-    integer expected_record_index=0;
+    reg expected_record_last=0;
     reg [31:0] expected_record_data=0;
-    localparam [7:0] REF_CMD=28,REF_DATA=29,RECORD_CMD=31,RECORD_DATA=32,STORE_CMD=36;
+    localparam [7:0] PASS_IDLE=4,REF_CMD=28,REF_DATA=29,RECORD_CMD=31,RECORD_DATA=32,RECORD_DONE=33,SETUP=79,DRAW_START=34,STORE_CMD=36;
     localparam [22:0] OLD_LIST=23'h25a000,FRESH_LIST=23'h26b000;
-    localparam [31:0] OLD_RECORD=32'h0025a100,FRESH_RECORD=32'h0026b100;
+    // Reference words: byte address plus a three-word length.
+    localparam [31:0] OLD_RECORD=32'h0325a100,FRESH_RECORD=32'h0326b100;
+    localparam integer LONG_WORDS=25,LONG_TILE_X=14,LONG_TILE_Y=10;
     integer reference_mode=0,reference_reads=0,reference_beats=0,quiet_reference_beats=0;
     integer reference_writes=0,fresh_record_reads=0;
     localparam [7:0] COPY_READ_CMD=53,COPY_WRITE_CMD=58,COPY_WRITE_DONE=60;
@@ -52,16 +54,49 @@ module nano_core_recovery_quiesce_tb;
     wire [31:0] sd_dq_in=monitor_copy ?
         fixture_copy_word(fixture_read_address+{16'd0,physical_word,2'b0}) :
         reference_mode==0 ? 32'h87654321 :
-        (dut.state==RECORD_DATA ? rectangle_word(dut.record_word+{2'b0,physical_word}) :
+        (dut.pstate==RECORD_DATA ? rectangle_word({2'b0,physical_word}) :
          ((reference_mode==1 ? OLD_RECORD : FRESH_RECORD)+32'd128*physical_word));
     function automatic [31:0] rectangle_word(input [6:0] word_index);
         begin
             case(word_index)
-            0: rectangle_word=32'h00000201; // Version 2 rectangle, no attachment writes.
-            6: rectangle_word=640;
-            7: rectangle_word=480;
-            10,11: rectangle_word=1;
+            0: rectangle_word=32'h01112233; // Rectangle without attachment writes:
+            1: rectangle_word=32'h00000000; // corner (0,0)
+            2: rectangle_word=32'h1e002800; // to (640,480), Q4.
             default: rectangle_word=0;
+            endcase
+        end
+    endfunction
+    // The longest record: a textured strip with every optional word. Taken
+    // from the reference encoder's setup vectors (generate_tile_vectors.cpp).
+    function automatic [31:0] long_word(input [6:0] word_index);
+        begin
+            case(word_index)
+            0: long_word=32'hfc000000;
+            1: long_word=32'h014601c4;
+            2: long_word=32'h014f01d9;
+            3: long_word=32'h66696000;
+            4: long_word=32'h00040000;
+            5: long_word=32'h94acdcb8;
+            6: long_word=32'h14b11d0f;
+            7: long_word=32'h14dd1d44;
+            8: long_word=32'h14e21d9b;
+            9: long_word=32'h58d4fd9b;
+            10: long_word=32'h952bae10;
+            11: long_word=32'h61b4c9e2;
+            12: long_word=32'h00b80716;
+            13: long_word=32'h0027cd28;
+            14: long_word=32'h007602fe;
+            15: long_word=32'h0088d500;
+            16: long_word=32'h40000006;
+            17: long_word=32'h5d61e031;
+            18: long_word=32'h8f844941;
+            19: long_word=32'hd0000000;
+            20: long_word=32'h1182b490;
+            21: long_word=32'hcc5cbdc0;
+            22: long_word=32'hc4000000;
+            23: long_word=32'hf4048830;
+            24: long_word=32'h089d7330;
+            default: long_word=0;
             endcase
         end
     endfunction
@@ -213,7 +248,7 @@ module nano_core_recovery_quiesce_tb;
             dut.copy_pitch=23'(COPY_PITCH);dut.copy_count_x=11'(COPY_PIXELS);dut.copy_count_y=rows;
             dut.copy_reverse=0;dut.copy_row_number=0;dut.copy_word=first_word;dut.copy_comp=0;
             force dut.command_sequence=COPY_SEQUENCE;
-            dut.completed_sequence=0;dut.state=first_state;
+            dut.retired_sequence=0;dut.state=first_state;
         end
     endtask
     always @(posedge clk) if(!reset&&monitor_copy)begin : real_copy_monitor
@@ -230,7 +265,7 @@ module nano_core_recovery_quiesce_tb;
                   "next source/destination row waits for previous physical writes");
         end
         if(copy_completed<2*COPY_ROW_COMMANDS)
-            check(dut.completed_sequence==0&&!dut.host_cmd_pop&&!dut.color_valid[1],"COPY does not publish completion or target early");
+            check(dut.retired_sequence==0&&!dut.host_cmd_pop&&!dut.color_valid[1],"COPY does not publish completion or target early");
         if(dut.mem_done[5])begin
             check(copy_completed<copy_accepted&&!dut.mem_error[5],"COPY completion retires an accepted request");
             copy_completed=copy_completed+1;
@@ -295,24 +330,25 @@ module nano_core_recovery_quiesce_tb;
                 check(copy_accepted==COPY_BURSTS+2&&copy_completed==copy_accepted&&
                       copy_payloads==32&&copy_pins==32&&quiet_copy_payloads>0&&
                       physical_writes-before_writes==4,"aborted COPY drains two writes without another command");
-                check(dut.completed_sequence==0&&!dut.host_cmd_pop&&!dut.color_valid[1],"aborted COPY remains incomplete and invalid");
+                check(dut.retired_sequence==0&&!dut.host_cmd_pop&&!dut.color_valid[1],"aborted COPY remains incomplete and invalid");
                 monitor_copy=0;release dut.command_sequence;
                 await_soft_recovery(2);
                 $display("PASS two accepted COPY writes and masked payloads drain during abort");
             end else begin
-                while(dut.completed_sequence!=COPY_SEQUENCE)begin
+                while(dut.retired_sequence!=COPY_SEQUENCE)begin
                     step();limit=limit+1;
                     if(fault||limit==5000)
                         $fatal(1,"COPY completion state=%0d accepted=%0d completed=%0d payload=%0d pins=%0d pending=%0d fault=%0d memory state=%0d word=%0d burst_end=%0d sequence=%h/%h",
                                dut.state,copy_accepted,copy_completed,copy_payloads,copy_pins,dut.mem5_outstanding,
                                fault_code,dut.memory_service.state,dut.copy_word,dut.copy_burst_end,
-                               dut.completed_sequence,dut.command_sequence);
+                               dut.retired_sequence,dut.command_sequence);
                 end
                 check(copy_accepted==2*COPY_ROW_COMMANDS&&copy_completed==copy_accepted&&copy_peak==2&&
                       copy_payloads==2*COPY_WORDS&&copy_pins==copy_payloads&&physical_writes-before_writes==10,
                       "two COPY rows complete with physical write overlap and all words masked correctly");
                 check(!dut.copy_active&&!dut.pending_memory[5]&&dut.color_valid[1]&&dut.host_cmd_pop,
                       "retired COPY publishes target validity and sequence only after drain");
+                step();check(dut.completed_sequence==COPY_SEQUENCE,"the retired sequence is published on the next clock");
                 monitor_copy=0;release dut.command_sequence;
                 $display("PASS overlapped COPY writes preserve SDRAM masks and wait before the next row and command completion");
             end
@@ -355,12 +391,12 @@ module nano_core_recovery_quiesce_tb;
             end
             repeat(3)begin
                 check(dut.foreground_quiet&&dut.state==COPY_WRITE_DONE&&dut.mem5_outstanding==1&&
-                      !dut.renderer_reset&&dut.completed_sequence==0&&!dut.host_cmd_pop&&!dut.color_valid[1],
+                      !dut.renderer_reset&&dut.retired_sequence==0&&!dut.host_cmd_pop&&!dut.color_valid[1],
                       "quiet COPY waits for younger write physical completion without publishing");
                 step();
             end
             @(negedge clk);boundary_payload_ready=0;boundary_done=1;
-            step();check(!dut.pending_memory[5]&&dut.completed_sequence==0&&!dut.host_cmd_pop&&!dut.color_valid[1],
+            step();check(!dut.pending_memory[5]&&dut.retired_sequence==0&&!dut.host_cmd_pop&&!dut.color_valid[1],
                          "final abort-time DONE drains without completing the command");
             @(negedge clk);boundary_done=0;
             release dut.mem_cmd_ready[5];release dut.mem_w_ready[5];release dut.mem_done[5];
@@ -373,13 +409,13 @@ module nano_core_recovery_quiesce_tb;
         integer limit;
         begin
             @(negedge clk);
-            dut.list_address=address;dut.reference_count=count;dut.reference_index=0;dut.state=REF_CMD;
+            dut.list_address=address;dut.reference_count=count;dut.reference_index=0;dut.pass_active=1;dut.pstate=REF_CMD;
             limit=0;
-            while(dut.state==REF_CMD)begin
+            while(dut.pstate==REF_CMD)begin
                 step();limit=limit+1;
                 check(limit<5000,"SDRAM accepts reference window");
             end
-            check(dut.state==REF_DATA&&dut.pending_memory[2],"accepted reference window remains tracked");
+            check(dut.pstate==REF_DATA&&dut.pending_memory[2],"accepted reference window remains tracked");
         end
     endtask
     task reference_abort_drain;
@@ -417,11 +453,11 @@ module nano_core_recovery_quiesce_tb;
             // three records execute through SDRAM and the real renderer.
             start_reference_read(FRESH_LIST,21'd3);
             limit=0;
-            while(dut.state!=STORE_CMD)begin
+            while(dut.pstate!=STORE_CMD)begin
                 step();limit=limit+1;
                 check(!fault&&limit<5000,"fresh reference window renders and reaches the tile store");
             end
-            check(reference_reads==1&&reference_beats==3&&reference_writes==2&&fresh_record_reads==6,
+            check(reference_reads==1&&reference_beats==3&&reference_writes==2&&fresh_record_reads==3,
                   "one fresh three-word list reads and draws all exact records in order");
             reference_mode=0;
             $display("PASS accepted reference burst drains on abort and next epoch renders fresh pointers");
@@ -440,9 +476,21 @@ module nano_core_recovery_quiesce_tb;
             force dut.mem_r_data[95:64]=record_response_data;
             force dut.mem_done[2]=record_response_done;
             record_mode=1;expected_record_valid=0;
-            record_words_written=0;record_words_accepted=0;
             record_response_valid=0;record_response_last=0;record_response_done=0;
-            dut.state=8'd32;dut.record_word=0;dut.beat=0;dut.pending_memory[2]=1;
+        end
+    endtask
+    // Enter the reader as an accepted first burst of a record_words record.
+    task record_enter(input integer word_count);
+        begin
+            @(negedge clk);
+            record_words_written=0;record_words_accepted=0;record_lasts=0;
+            dut.tile_x_index=LONG_TILE_X;dut.tile_y_index=LONG_TILE_Y;dut.reference_index=0;dut.reference_count=1;dut.last_reference=1;
+            // The accepted reference: its first burst command goes out now,
+            // while the core checks the reference.
+            dut.pass_active=1;dut.record_address=23'h258000;dut.reference_reserved=0;
+            dut.record_words=5'(word_count);dut.record_begin=1;
+            dut.pstate=RECORD_CMD;
+            step();check(dut.pstate==RECORD_DATA&&!dut.fault_pending,"a valid reference starts its record read");
         end
     endtask
     task record_boundary_end;
@@ -453,126 +501,136 @@ module nano_core_recovery_quiesce_tb;
             release dut.mem_r_last[2];release dut.mem_r_data[95:64];release dut.mem_done[2];
         end
     endtask
-    task record_stream(input integer word_count, input [7:0] kind,
-                       input [22:0] address, input bit range_fault);
-        integer index,gap,requested_words,supplied_words;
+    function automatic [31:0] stream_word(input integer source,input [6:0] index);
+        stream_word=source==0 ? long_word(index) : (source==1 ? rectangle_word(index) :
+            (32'ha5963cc3 ^ (index*32'h01020305)));
+    endfunction
+    // source 0: the longest record; 1: a rectangle; 2: malformed words.
+    task record_stream(input integer word_count,input integer source);
+        integer index,gap,requested_words,limit;
         begin
-            record_boundary_begin();
-            dut.record_address=address;
-            supplied_words=range_fault ? 16 : word_count;
-            for(index=0;index<supplied_words;index=index+1)begin
+            record_boundary_begin();record_enter(word_count);
+            for(index=0;index<word_count;index=index+1)begin
                 if(index!=0 && index%16==0)begin
                     @(negedge clk);record_response_valid=0;record_response_last=0;record_response_done=1;
-                    step();check(dut.state==8'd31,"completed burst advances record command");
+                    step();check(dut.pstate==RECORD_CMD,"completed burst advances record command");
                     requested_words=word_count-index;
                     if(requested_words>16)requested_words=16;
-                    check(dut.mem_cmd_words[10+:5]==5'(requested_words),"record command requests only the remaining words");
+                    check(dut.mem_cmd_valid[2]&&dut.mem_cmd_words[10+:5]==5'(requested_words)&&
+                          dut.mem_cmd_addr[46+:23]==23'h258040,"record command requests only the remaining words");
                     @(negedge clk);record_response_done=0;
-                    step();check(dut.state==8'd32,"next record burst accepts command");
+                    step();check(dut.pstate==RECORD_DATA,"next record burst accepts command");
                 end
-                // First burst is sixteen consecutive accepted words; later
-                // bursts deliberately add response bubbles without reordering.
+                // The first burst is consecutive accepted words; a second
+                // one deliberately adds response bubbles without reordering.
                 gap=index<16 ? 0 : index%3;
                 repeat(gap)begin
                     @(negedge clk);record_response_valid=0;record_response_last=0;
                     step();
                 end
-                @(negedge clk);record_input_index=index;
-                record_response_data=index==0 ? {24'h000102,kind} : (32'ha5963cc3 ^ (index*32'h01020305));
-                record_response_last=index%16==15 || index==supplied_words-1;
+                @(negedge clk);
+                if(index==1)check(!dut.record_begin,"record start is a single pulse");
+                record_response_data=stream_word(source,7'(index));
+                record_response_last=index%16==15 || index==word_count-1;
                 record_response_valid=1;
+                check(record_lasts==0&&!dut.tile_cmd_valid,"no draw starts from an unfinished record");
                 step();
             end
             @(negedge clk);record_response_valid=0;record_response_last=0;record_response_done=1;
             step();
-            check(record_words_accepted==supplied_words && record_words_written==supplied_words,
-                  "all supplied words retire at the record boundary");
-            if(range_fault)
-                check(dut.fault_pending && dut.fault_code==3 && !dut.mem_cmd_valid[2] && !dut.tile_cmd_valid,
-                      "truncated heap record faults before followup or draw");
-            else
-                check(dut.state==8'd34 && dut.tile_cmd_valid && !dut.record_load_valid,"draw begins only after final staged write");
+            check(record_words_accepted==word_count && record_words_written==word_count && record_lasts==1,
+                  "all words reach setup once, the last one marked");
             @(negedge clk);record_response_done=0;
-            step();check(!dut.tile_cmd_word_we,"no staged word leaks into active draw");
+            limit=0;
+            while(!dut.tile_cmd_valid&&!dut.fault_pending)begin
+                step();limit=limit+1;check(limit<400,"setup finishes");
+            end
+            if(source==2)check(dut.fault_pending&&dut.fault_code==6&&!dut.tile_cmd_valid,"malformed record faults without drawing");
+            else check(!dut.fault_pending&&dut.pstate==DRAW_START&&dut.draw_color==stream_word(source,0)[23:0]&&
+                       dut.draw_kind==stream_word(source,0)[25:24]&&dut.setup_more==stream_word(source,0)[26],
+                       "a complete record draws with its own attributes");
             record_boundary_end();
         end
     endtask
     task record_cancel(input integer kind);
         integer limit;
         begin
-            record_boundary_begin();
-            if(kind==0)begin
-                @(negedge clk);abort_request=1;repeat(2)step();
-            end
-            @(negedge clk);record_input_index=0;record_response_data=32'h11223344;record_response_valid=1;
+            record_boundary_begin();record_enter(LONG_WORDS);
+            if(kind==0)abort_request=1;
+            repeat(2)step();
+            @(negedge clk);record_response_data=long_word(0);record_response_valid=1;
             if(kind==1)inject_tex_fault=1;
-            step();check(dut.record_load_valid,"response first enters retained record stage");
-            check(record_words_accepted==1 && record_words_written==0,"accepted word has not bypassed its register");
-            @(negedge clk);record_response_valid=0;record_response_done=1;
             if(kind==2)reset=1;
             step();
-            check(!dut.record_load_valid && record_words_written==0,"abort/fault/reset cancels queued word");
+            check(record_words_written==0,"accepted word has not bypassed its register");
+            // Once the stop is registered, no further word may be retained.
+            @(negedge clk);step();
+            check(record_words_written<=1&&!dut.record_load_valid,"abort/fault/reset stops the record stream");
+            @(negedge clk);record_response_valid=0;record_response_done=1;
+            step();
+            @(negedge clk);record_response_done=0;inject_tex_fault=0;
             if(kind==2)begin
-                check(dut.tile_renderer.state==0,"reset clears the renderer before any queued record can return");
+                check(dut.tile_renderer.state==0&&dut.pstate==PASS_IDLE,"reset clears the renderer before any queued record can return");
+                record_boundary_end();
             end else begin
-                @(negedge clk);record_response_done=0;inject_tex_fault=0;
                 if(kind==1)begin
                     limit=0;
                     while(dut.state!=8'd61)begin step();limit=limit+1;check(limit<32,"record fault drains into stopped state");end
                     @(negedge clk);abort_request=1;
                 end
                 await_soft_recovery(2);
-                repeat(4)begin step();check(!dut.tile_cmd_word_we,"canceled record stays absent after recovery");end
+                check(dut.pstate==PASS_IDLE&&!dut.pass_active,"recovery ends the pass");
+                repeat(4)begin step();check(!dut.record_load_valid&&!dut.setup_finished,"canceled record stays absent after recovery");end
                 // A fresh record after the epoch change must receive only its
-                // own word, even though the old stage's data bits are retained.
-                @(negedge clk);dut.state=8'd32;dut.record_word=0;dut.beat=0;
-                record_input_index=0;record_response_data=32'h55667788;record_response_valid=1;
-                step();
-                @(negedge clk);record_response_valid=0;
-                step();check(record_words_written==1,"fresh record is unaffected by canceled retained data");
+                // own words and draw as if the canceled one never existed.
+                record_enter(3);
+                for(limit=0;limit<3;limit=limit+1)begin
+                    if(limit!=0)@(negedge clk);
+                    record_response_data=rectangle_word(7'(limit));record_response_last=limit==2;record_response_valid=1;step();
+                end
+                @(negedge clk);record_response_valid=0;record_response_last=0;record_response_done=1;step();
+                @(negedge clk);record_response_done=0;limit=0;
+                while(!dut.tile_cmd_valid)begin step();limit=limit+1;check(limit<400&&!dut.fault_pending,"fresh record is unaffected by canceled data");end
+                check(dut.draw_kind==1&&dut.draw_color==24'h112233&&!dut.draw_textured&&!dut.setup_more,"fresh record draws with its own attributes");
+                record_boundary_end();
             end
-            record_boundary_end();
             $display("PASS queued record cancellation kind%0d preserves later draw state",kind);
         end
     endtask
     always @(posedge clk)if(!reset)begin
         if(record_mode)begin
-            if(dut.abort_pending || dut.fault_pending || dut.foreground_quiet || dut.renderer_reset)
-                check(!dut.tile_cmd_word_we,"recovery suppresses retained record write immediately");
-            else begin
-                check(dut.tile_cmd_word_we==expected_record_valid,"record word has exactly one-edge enabled latency");
-                if(expected_record_valid)begin
-                    check(dut.tile_cmd_word_index==expected_record_index && dut.tile_cmd_word_data==expected_record_data,
-                          "retained record data and index stay associated");
-                    check(!dut.tile_busy && !dut.tile_cmd_valid,"record never writes a busy or launching renderer");
-                    record_words_written=record_words_written+1;
-                end
+            check(dut.record_load_valid==expected_record_valid,"record word has exactly one-edge enabled latency");
+            if(dut.record_load_valid)begin
+                check(dut.record_load_data==expected_record_data&&dut.record_load_last==expected_record_last,
+                      "retained record data and end mark stay associated");
+                check(!dut.tile_busy && !dut.tile_cmd_valid,"record words never reach setup during a draw");
+                record_words_written=record_words_written+1;
+                if(dut.record_load_last)record_lasts=record_lasts+1;
             end
-            expected_record_valid=dut.state==8'd32 && record_response_valid && dut.mem_r_ready[2] &&
+            expected_record_valid=dut.pstate==RECORD_DATA && record_response_valid && dut.mem_r_ready[2] &&
                 !dut.abort_pending && !dut.fault_pending && !dut.foreground_quiet && !dut.renderer_reset;
             if(expected_record_valid)begin
-                expected_record_index=record_input_index;expected_record_data=record_response_data;
+                expected_record_last=record_response_last&&dut.record_words==0;expected_record_data=record_response_data;
                 record_words_accepted=record_words_accepted+1;
             end
         end
         if(reference_mode!=0)begin
             if(dut.mem_cmd_valid[2]&&dut.mem_cmd_ready[2])begin
-                if(dut.state==REF_CMD)begin
+                if(dut.pstate==REF_CMD)begin
                     check(dut.mem_cmd_addr[46+:23]==(reference_mode==1?OLD_LIST:FRESH_LIST)&&
                           dut.mem_cmd_words[10+:5]==(reference_mode==1?5'd8:5'd3),
                           "reference command uses the requested allocation and exact tail");
                     reference_reads=reference_reads+1;
                 end else begin
-                    check(reference_mode==2&&dut.state==RECORD_CMD&&fresh_record_reads<6,
+                    check(reference_mode==2&&dut.pstate==RECORD_CMD&&fresh_record_reads<3,
                           "no record request escapes from an aborted list");
-                    check(dut.mem_cmd_addr[46+:23]==23'(FRESH_RECORD+
-                          128*(fresh_record_reads/2)+64*(fresh_record_reads%2))&&
-                          dut.mem_cmd_words[10+:5]==(fresh_record_reads%2==0?5'd16:5'd4),
-                          "fresh pointer order and kind-specific record bursts");
+                    check(dut.mem_cmd_addr[46+:23]==23'(FRESH_RECORD+128*fresh_record_reads)&&
+                          dut.mem_cmd_words[10+:5]==5'd3,
+                          "fresh pointer order and exact record length");
                     fresh_record_reads=fresh_record_reads+1;
                 end
             end
-            if(dut.state==REF_DATA&&dut.mem_r_valid[2])begin
+            if(dut.pstate==REF_DATA&&dut.mem_r_valid[2])begin
                 check(dut.mem_r_ready[2],"reference data can retire under abort");
                 check(dut.mem_r_data[64+:32]==(reference_mode==1?OLD_RECORD:FRESH_RECORD)+128*reference_beats,
                       "physical service delivers reference words in order");
@@ -616,15 +674,13 @@ module nano_core_recovery_quiesce_tb;
         copy_write_overlap(1);
         copy_simultaneous_completion();
         reference_abort_drain();
-        record_stream(80,0,23'h7ffec0,0);
-        $display("PASS eighty record words retain one-edge latency, burst/gap order and final-word-before-launch");
-        record_stream(20,1,23'h7fffb0,0);
-        record_stream(22,2,23'h7fffa8,0);
-        record_stream(20,3,23'h7fffb0,0);
-        record_stream(20,1,23'h7fffb4,1);
-        record_stream(22,2,23'h7fffac,1);
-        record_stream(20,3,23'h7fffb4,1);
-        $display("PASS 2D record fetches use exact tail size and reject out-of-heap tails");
+        record_stream(LONG_WORDS,0);
+        $display("PASS longest record retains one-edge latency, burst/gap order and final-word-before-draw");
+        record_stream(3,1);
+        record_stream(16,2);
+        record_stream(17,2);
+        record_stream(LONG_WORDS,2);
+        $display("PASS record fetches use the exact length and malformed records fault before a draw");
         record_cancel(0);
         record_cancel(1);
         record_cancel(2);

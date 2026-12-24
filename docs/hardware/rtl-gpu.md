@@ -72,16 +72,16 @@ mapping or pin assignments.
 
 ### Current native implementation
 
-The current CPU byte ABI is **`N20K-SYS-0.2`**. Every resource upload uses one
-lossless grouped-word encoding; old 0.1 packets are rejected. The upload engine
+The current CPU byte ABI is **`N20K-SYS-0.4`**. Every resource upload uses one
+lossless grouped-word encoding; packets of any other version are rejected. The upload engine
 shares the existing command register, readback counters, staging RAM and
 SDRAM-write backend; only an eight-bit descriptor is new retained payload.
 The [control guide](../../GPU_DOCUMENTATION/GPU_CONTROL.md#sole-resource-upload-encoding)
 defines exact bytes and the 956-byte decoded limit. There is no legacy upload
-engine or uncompressed fallback. Primitive records, numeric behavior and
-rendering modes remain unchanged. The native rendering implementation uses:
+engine or uncompressed fallback. Draw records follow the
+[compact format](compact-records.md). The native rendering implementation uses:
 
-- Seven seed/X-step/Y-step plane triplets use 14 native **512×32 SDPB** banks.
+- Seven planes of four words each use 11 native **512×32 SDPB** banks.
   Registered reads anticipate accepted pixel/row steps and hold on stalls.
   Seed capture adds one setup clock per nonempty primitive/tile invocation;
   sustained fragment acceptance and retirement retain initiation interval one.
@@ -155,9 +155,8 @@ transaction and delays invalid done/error by one edge internally, preserving
 ready/valid acceptance and ordered client completion.
 
 Record data has a separate one-word boundary between the SDRAM read port and
-tile header/coefficient decoding: 32 data bits, a seven-bit index and valid.
-It accepts one word per clock across a burst. The existing record-completion
-gap drains the final word before draw launch, without another fetch state.
+the record setup unit: 32 data bits, a last-word mark and valid. It accepts one
+word per clock across a burst.
 Abort, fault, quiescence and renderer reset cancel/suppress a queued word so
 it cannot appear in a later draw or epoch.
 
@@ -169,7 +168,7 @@ delay upstream restart by one edge after backpressure clears, while buffered
 requests remain consecutive at the output. The elastic handoff itself adds no
 warm output stage and preserves one-fragment-per-clock cadence. The tile selects
 signed 16-bit coordinate retention within its validated domain; the generic module keeps a
-32-bit default. Prepared-record encoding is unchanged; the private UV
+32-bit default. The private UV
 pipeline's latency is 19 enabled edges.
 
 Fragment input readiness uses retained-stage downstream capacity without the
@@ -337,11 +336,11 @@ The command test also checks 44 unaligned/short upload patterns, more than
 after an upload reaches the physical SDRAM WRITE pins.
 
 The focused [core recovery/record regression](../../scripts/rtl-core-recovery-check.py)
-exercises the complete core and SDRAM service: eight cases and 1,611 checks
-cover a transaction accepted on the quiescence edge,
+exercises the complete core and SDRAM service: eleven case groups and 5,840
+checks cover a transaction accepted on the quiescence edge,
 write payload draining while quiet, abort waiting for renderer idle and
-quiescence through host flush acknowledgement. It also checks all 80 pipelined
-record words, inserted bubbles, final-word ordering before launch, cancellation
+quiescence through host flush acknowledgement. It also checks the longest record's 25
+pipelined words, inserted bubbles, final-word ordering before a draw, cancellation
 on abort/fault/reset and a fresh record after epoch recovery. The
 [memory regression](../../scripts/rtl-memory-check.py) also compares 15,360
 arbiter selections against the previous selection rule, covering all request

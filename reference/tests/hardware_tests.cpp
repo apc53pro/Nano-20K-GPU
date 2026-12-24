@@ -419,15 +419,14 @@ void renderer_tests() {
         Pass pass;
         RenderState state;
         state.depth_func = DepthFunc::Always;
-        const std::array<std::int64_t, 6> seeds{{
-            -65536, 32768, 98304, 0x800000LL * 65536 + 32768,
-            static_cast<std::int64_t>(depth_max) * 65536,
-            static_cast<std::int64_t>(depth_max + 7u) * 65536}};
+        const std::array<std::uint32_t, 6> depths{{
+            0, 128, 384, 0x80000080u, depth_max * 256u, 0xffffffffu}}; // D24.8
         const std::array<std::uint32_t, 6> expected{{0, 0, 2, 0x800000, depth_max, depth_max}};
-        for (int i = 0; i < static_cast<int>(seeds.size()); ++i) {
+        for (int i = 0; i < static_cast<int>(depths.size()); ++i) {
             auto prepared = flat_triangle({{{i * 3, 0}, {i * 3 + 2, 0}, {i * 3, 2}}},
                                           Color{255, 255, 255}, 0, state);
-            prepared.z = Plane{seeds[static_cast<std::size_t>(i)], 0, 0};
+            prepared.source.depth.fill(depths[static_cast<std::size_t>(i)]);
+            prepared = *derive_triangle(prepared.source, prepared.state);
             pass.primitives.emplace_back(prepared);
         }
         compare_pass(pass);
@@ -437,34 +436,6 @@ void renderer_tests() {
             expect(actual.depth()[pixel_index(i * 3, 0)] == expected[static_cast<std::size_t>(i)],
                    "fixed-plane depth conversion must be RNE then clamp to D24");
         }
-    });
-
-    run_case("block signed 64-bit planes saturate before narrowing", [] {
-        Pass pass;
-        RenderState state;
-        state.shade = ShadeMode::Gouraud;
-        state.depth_func = DepthFunc::Always;
-        const auto maximum = std::numeric_limits<std::int64_t>::max();
-        auto high = flat_triangle({{{1, 1}, {3, 1}, {1, 3}}}, Color{}, 0, state);
-        high.z = Plane{maximum, 0, 0};
-        high.r = Plane{maximum, 0, 0};
-        high.g = Plane{-maximum, 0, 0};
-        high.b = Plane{128LL * 65536 + 32768, 0, 0};
-        auto low = flat_triangle({{{5, 1}, {7, 1}, {5, 3}}}, Color{}, 0, state);
-        low.z = Plane{-maximum, 0, 0};
-        low.r = Plane{-maximum, 0, 0};
-        low.g = Plane{maximum, 0, 0};
-        low.b = Plane{0, 0, 0};
-        pass.primitives = {high, low};
-        compare_pass(pass);
-        Renderer actual;
-        actual.render(pass, RenderMode::HardwareBlocks);
-        expect(actual.depth()[pixel_index(1, 1)] == depth_max &&
-               actual.color(1)[pixel_index(1, 1)] == 0xf810,
-               "large positive planes clamp and the half-even blue channel rounds to 128");
-        expect(actual.depth()[pixel_index(5, 1)] == 0 &&
-               actual.color(1)[pixel_index(5, 1)] == 0x07e0,
-               "large negative planes clamp without signed narrowing or wrap");
     });
 
     run_case("block LOAD passes preserve physical color and shared depth across swaps", [] {

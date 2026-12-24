@@ -156,8 +156,9 @@ void preflight(const Plane& plane, Bounds bounds) {
     }
 }
 
-Plane make_plane(const Triangle& triangle, const std::array<std::int64_t, 3>& values) {
-    const auto& p = triangle.snapped;
+// Exact per-pixel steps of a plane through three corner values, rounded half
+// to even. The seed is the value at the third corner.
+Plane corner_plane(const std::array<Point, 3>& p, const std::array<std::int64_t, 3>& values) {
     const Wide denominator = area(p);
     const Wide difference_1 = static_cast<Wide>(values[1]) - values[0];
     const Wide difference_2 = static_cast<Wide>(values[2]) - values[0];
@@ -165,26 +166,8 @@ Plane make_plane(const Triangle& triangle, const std::array<std::int64_t, 3>& va
                                     difference_2 * (p[1].y - p[0].y));
     const Wide numerator_y = 16 * (static_cast<Wide>(p[1].x - p[0].x) * difference_2 -
                                     static_cast<Wide>(p[2].x - p[0].x) * difference_1);
-    const Point anchor{16 * triangle.bounds.x0 + 8, 16 * triangle.bounds.y0 + 8};
-    const Wide numerator_seed =
-        static_cast<Wide>(values[0]) * edge_value(triangle.edges[1], anchor) +
-        static_cast<Wide>(values[1]) * edge_value(triangle.edges[2], anchor) +
-        static_cast<Wide>(values[2]) * edge_value(triangle.edges[0], anchor);
-    Plane result{narrow(rounded_quotient(numerator_seed, denominator)),
-                 narrow(rounded_quotient(numerator_x, denominator)),
-                 narrow(rounded_quotient(numerator_y, denominator))};
-    preflight(result, triangle.bounds);
-    return result;
-}
-
-template <class Function>
-Plane vertex_plane(const Triangle& triangle, const std::array<ScreenVertex, 3>& vertices,
-                   Function value) {
-    std::array<std::int64_t, 3> integers{};
-    for (std::size_t i = 0; i < vertices.size(); ++i) {
-        integers[i] = round_even(value(vertices[i], i));
-    }
-    return make_plane(triangle, integers);
+    return {values[2], narrow(rounded_quotient(numerator_x, denominator)),
+            narrow(rounded_quotient(numerator_y, denominator))};
 }
 
 auto clip_key(const ClipVertex& vertex) {
@@ -272,7 +255,7 @@ ScreenVertex project(const ClipVertex& vertex) {
             vertex.r, vertex.g, vertex.b};
 }
 
-constexpr std::int64_t vertex_gradient_limit = (std::int64_t{1} << 42) - 1;
+constexpr std::int64_t gradient_limit = (std::int64_t{1} << 42) - 1;
 
 // Floor division by a positive divisor.
 Wide floor_quotient(Wide numerator, Wide denominator) {
@@ -281,81 +264,93 @@ Wide floor_quotient(Wide numerator, Wide denominator) {
     return quotient;
 }
 
-// |N|*4096/area rounded half away from zero, saturated like the RTL divider.
-std::int64_t vertex_gradient(Wide numerator, Wide denominator) {
+// |N|*4096/|area| rounded half away from zero, saturated like the RTL divider.
+std::int64_t corner_gradient(Wide numerator, Wide signed_area) {
+    const Wide denominator = magnitude(signed_area);
     const Wide scaled = magnitude(numerator) * 4096;
     Wide quotient = scaled / denominator;
     if (2 * (scaled % denominator) >= denominator) ++quotient;
-    if (quotient > vertex_gradient_limit) quotient = vertex_gradient_limit;
-    return static_cast<std::int64_t>(numerator < 0 ? -quotient : quotient);
+    if (quotient > gradient_limit) quotient = gradient_limit;
+    return static_cast<std::int64_t>((numerator < 0) != (signed_area < 0) ? -quotient : quotient);
 }
 
-void validate_vertex_state(const RenderState& state) {
-    validate_state(state);
-    if (state.shade != ShadeMode::Flat || state.color_key || state.texture ||
-        state.address_u != AddressMode::Clamp || state.address_v != AddressMode::Clamp)
-        throw std::invalid_argument("vertex triangle requires flat, untextured state");
+Plane gradient_plane(const std::array<Point, 3>& p, const std::array<std::int64_t, 3>& values) {
+    const Wide denominator = area(p);
+    const Wide d1 = static_cast<Wide>(values[1]) - values[0];
+    const Wide d2 = static_cast<Wide>(values[2]) - values[0];
+    return {values[2] * 256,
+            corner_gradient(d1 * (p[2].y - p[0].y) - d2 * (p[1].y - p[0].y), denominator),
+            corner_gradient(d2 * (p[1].x - p[0].x) - d1 * (p[2].x - p[0].x), denominator)};
 }
 
-// The kind-4 field domain: 14-bit Q4 X, 13-bit Q4 Y, 11-bit bounds.
-bool vertex_point_valid(Point point) {
-    return point.x >= 0 && point.x <= 16383 && point.y >= 0 && point.y <= 8191;
-}
-bool vertex_bounds_valid(Bounds bounds) {
-    for (const int value : {bounds.x0, bounds.y0, bounds.x1, bounds.y1})
-        if (value < 0 || value > 2047) return false;
-    return true;
-}
-
-std::optional<Triangle> compute_vertex_triangle(const VertexSource& source, const RenderState& state) {
-    validate_vertex_state(state);
-    for (const auto point : source.points)
-        if (!vertex_point_valid(point)) throw std::invalid_argument("vertex triangle position outside 14/13-bit Q4");
-    if (!vertex_bounds_valid(source.bounds)) throw std::invalid_argument("vertex triangle bounds outside 0..2047");
-    Triangle triangle;
-    triangle.state = state;
-    triangle.state.scissor = intersect(source.bounds, Bounds{});
-    triangle.source = source;
-    triangle.snapped = source.points;
-    auto depth = source.depth;
-    const auto signed_area = area(triangle.snapped);
-    if (signed_area == 0 || (signed_area < 0 && source.cull_negative)) return std::nullopt;
-    if (signed_area < 0) {
-        std::swap(triangle.snapped[1], triangle.snapped[2]);
-        std::swap(depth[1], depth[2]);
-    }
-    for (std::size_t i = 0; i < triangle.edges.size(); ++i)
-        triangle.edges[i] = make_edge(triangle.snapped[i], triangle.snapped[(i + 1) % 3]);
-    triangle.bounds = triangle_bounds(triangle.snapped, triangle.state.scissor);
-    if (triangle.bounds.empty()) return std::nullopt;
-    if (state.depth_test || state.depth_write) {
-        const auto& p = triangle.snapped;
-        const Wide denominator = area(p);
-        const Wide d1 = static_cast<Wide>(depth[1]) - depth[0];
-        const Wide d2 = static_cast<Wide>(depth[2]) - depth[0];
-        const auto gx = vertex_gradient(d1 * (p[2].y - p[0].y) - d2 * (p[1].y - p[0].y), denominator);
-        const auto gy = vertex_gradient(d2 * (p[1].x - p[0].x) - d1 * (p[2].x - p[0].x), denominator);
-        const Wide sx = 16 * triangle.bounds.x0 + 8 - p[0].x;
-        const Wide sy = 16 * triangle.bounds.y0 + 8 - p[0].y;
-        const Wide seed = static_cast<Wide>(depth[0]) * 256 + floor_quotient(sx * gx + sy * gy + 8, 16);
-        triangle.z = {narrow(seed), gx, gy};
-    }
-    return triangle;
+// Moves a plane's seed from the third corner to the center of a pixel.
+Plane anchored(const Plane& plane, Point corner, Bounds window) {
+    const Wide sx = 16 * window.x0 + 8 - corner.x;
+    const Wide sy = 16 * window.y0 + 8 - corner.y;
+    const Plane result{narrow(plane.seed + floor_quotient(sx * plane.step_x + sy * plane.step_y + 8, 16)),
+                       plane.step_x, plane.step_y};
+    preflight(result, window);
+    return result;
 }
 
 } // namespace
 
-Bounds vertex_bounds(const std::array<Point, 3>& points) {
-    const int min_x = std::min({points[0].x, points[1].x, points[2].x});
-    const int min_y = std::min({points[0].y, points[1].y, points[2].y});
-    const int max_x = std::max({points[0].x, points[1].x, points[2].x});
-    const int max_y = std::max({points[0].y, points[1].y, points[2].y});
-    return {(min_x + 7) >> 4, (min_y + 7) >> 4, (max_x + 8) >> 4, (max_y + 8) >> 4};
+std::int64_t scaled_value(std::int64_t value) {
+    const Wide size = magnitude(static_cast<Wide>(value));
+    for (int shift = 4; shift <= 15; ++shift) {
+        const Wide mantissa = (size + (Wide{1} << (shift - 1))) >> shift;
+        if (mantissa < (Wide{1} << 27))
+            return static_cast<std::int64_t>((value < 0 ? -mantissa : mantissa) << shift);
+    }
+    throw std::overflow_error("plane value exceeds the record's scaled range");
 }
 
-std::optional<Triangle> vertex_triangle_setup(const VertexSource& source, const RenderState& state) {
-    auto triangle = compute_vertex_triangle(source, state);
-    if (triangle) validate_triangle(*triangle);
+std::optional<Triangle> derive_triangle(const TriangleSource& source, const RenderState& state) {
+    validate_state(state);
+    for (const auto point : source.points)
+        if (point.x < 0 || point.x > maximum_point || point.y < 0 || point.y > maximum_point)
+            throw std::invalid_argument("triangle corner outside the record's Q4 range");
+    const auto signed_area = area(source.points);
+    if (signed_area == 0 || (signed_area < 0 && source.cull_negative)) return std::nullopt;
+    Triangle triangle;
+    triangle.state = state;
+    triangle.source = source;
+    triangle.snapped = source.points;
+    if (signed_area < 0) std::swap(triangle.snapped[1], triangle.snapped[2]);
+    for (std::size_t i = 0; i < triangle.edges.size(); ++i)
+        triangle.edges[i] = make_edge(triangle.snapped[i], triangle.snapped[(i + 1) % 3]);
+    triangle.bounds = triangle_bounds(triangle.snapped, state.scissor);
+    if (triangle.bounds.empty()) return std::nullopt;
+    const auto place = [&](const Plane& plane) { return anchored(plane, source.points[2], triangle.bounds); };
+    const auto representable = [](const Plane& plane, bool seed) {
+        if ((seed && scaled_value(plane.seed) != plane.seed) ||
+            scaled_value(plane.step_x) != plane.step_x || scaled_value(plane.step_y) != plane.step_y)
+            throw std::invalid_argument("triangle plane is not representable in a record");
+    };
+    const bool use_texture = needs_texture(state);
+    if (state.depth_test || state.depth_write) {
+        if (use_texture) {
+            representable(source.depth_plane, false);
+            if (source.depth_plane.seed < 0 || source.depth_plane.seed > 0xffffffffLL)
+                throw std::invalid_argument("triangle depth is outside D24.8");
+            triangle.z = place({source.depth_plane.seed * 256, source.depth_plane.step_x, source.depth_plane.step_y});
+        } else triangle.z = place(gradient_plane(source.points,
+                   {source.depth[0], source.depth[1], source.depth[2]}));
+    }
+    if (needs_color_planes(state)) {
+        const auto channel = [&](std::uint8_t Color::*member) {
+            std::array<std::int64_t, 3> values{};
+            for (std::size_t i = 0; i < 3; ++i) values[i] = std::int64_t{source.colors[i].*member} * 256;
+            return place(gradient_plane(source.points, values));
+        };
+        triangle.r = channel(&Color::r);
+        triangle.g = channel(&Color::g);
+        triangle.b = channel(&Color::b);
+    }
+    if (use_texture) {
+        for (const auto* plane : {&source.q, &source.u, &source.v}) representable(*plane, true);
+        triangle.q = place(source.q); triangle.u = place(source.u); triangle.v = place(source.v);
+    }
     return triangle;
 }
 
@@ -390,12 +385,12 @@ std::int64_t Plane::at(int delta_x, int delta_y) const {
 
 std::uint32_t depth_code(std::int64_t q16) {
     return static_cast<std::uint32_t>(std::clamp<std::int64_t>(
-        divide_round_even(q16, 65536), 0, depth_max));
+        divide_round_even(wrap_plane(q16, depth_plane_bits), 65536), 0, depth_max));
 }
 
 std::uint8_t color_code(std::int64_t q16) {
     return static_cast<std::uint8_t>(std::clamp<std::int64_t>(
-        divide_round_even(q16, 65536), 0, 255));
+        divide_round_even(wrap_plane(q16, color_plane_bits), 65536), 0, 255));
 }
 
 int floor_q16(std::int32_t value) { return floor_divide(value, 65536); }
@@ -406,8 +401,7 @@ std::optional<Triangle> setup_triangle(std::array<ScreenVertex, 3> vertices,
     const bool use_depth = state.depth_test || state.depth_write;
     const bool use_colors = needs_color_planes(state);
     const bool use_texture = needs_texture(state);
-    Triangle triangle;
-    triangle.state = state;
+    TriangleSource source;
     for (std::size_t i = 0; i < vertices.size(); ++i) {
         const auto& vertex = vertices[i];
         require_range(vertex.x, 0, screen_width, "screen X outside viewport");
@@ -428,39 +422,34 @@ std::optional<Triangle> setup_triangle(std::array<ScreenVertex, 3> vertices,
             require_range(vertex.u, -1024, 1024, "U outside supported texel range");
             require_range(vertex.v, -1024, 1024, "V outside supported texel range");
         }
-        triangle.snapped[i] = {static_cast<int>(round_even(16 * vertex.x)),
+        source.points[i] = {static_cast<int>(round_even(16 * vertex.x)),
                                static_cast<int>(round_even(16 * vertex.y))};
     }
-    const auto signed_area = area(triangle.snapped);
-    if (signed_area == 0) {
+    if (area(source.points) == 0 || triangle_bounds(source.points, state.scissor).empty()) {
         return std::nullopt;
     }
-    if (signed_area < 0) {
-        std::swap(triangle.snapped[1], triangle.snapped[2]);
-        std::swap(vertices[1], vertices[2]);
-    }
-    for (std::size_t i = 0; i < triangle.edges.size(); ++i) {
-        triangle.edges[i] = make_edge(triangle.snapped[i], triangle.snapped[(i + 1) % 3]);
-    }
-    triangle.bounds = triangle_bounds(triangle.snapped, state.scissor);
-    if (triangle.bounds.empty()) {
-        return std::nullopt;
-    }
-    if (use_depth) {
-        triangle.z = vertex_plane(triangle, vertices, [](const ScreenVertex& vertex, std::size_t) {
+    const auto corner_values = [&vertices](auto value) {
+        std::array<std::int64_t, 3> integers{};
+        for (std::size_t i = 0; i < vertices.size(); ++i) integers[i] = round_even(value(vertices[i], i));
+        return integers;
+    };
+    if (use_depth && use_texture) {
+        const auto plane = corner_plane(source.points, corner_values([](const ScreenVertex& vertex, std::size_t) {
             return vertex.depth * depth_max * 65536.0L;
+        }));
+        source.depth_plane = {divide_round_even(plane.seed, 256), scaled_value(plane.step_x),
+                              scaled_value(plane.step_y)};
+    } else if (use_depth) {
+        const auto depths = corner_values([](const ScreenVertex& vertex, std::size_t) {
+            return vertex.depth * depth_max * 256.0L;
         });
+        for (std::size_t i = 0; i < 3; ++i) source.depth[i] = static_cast<std::uint32_t>(depths[i]);
     }
     if (use_colors) {
-        triangle.r = vertex_plane(triangle, vertices, [](const ScreenVertex& vertex, std::size_t) {
-            return vertex.r * 65536.0L;
-        });
-        triangle.g = vertex_plane(triangle, vertices, [](const ScreenVertex& vertex, std::size_t) {
-            return vertex.g * 65536.0L;
-        });
-        triangle.b = vertex_plane(triangle, vertices, [](const ScreenVertex& vertex, std::size_t) {
-            return vertex.b * 65536.0L;
-        });
+        for (std::size_t i = 0; i < 3; ++i)
+            source.colors[i] = {static_cast<std::uint8_t>(round_even(vertices[i].r)),
+                                static_cast<std::uint8_t>(round_even(vertices[i].g)),
+                                static_cast<std::uint8_t>(round_even(vertices[i].b))};
     }
     if (use_texture) {
         const auto w_minmax = std::minmax({vertices[0].w, vertices[1].w, vertices[2].w});
@@ -471,17 +460,21 @@ std::optional<Triangle> setup_triangle(std::array<ScreenVertex, 3> vertices,
         for (std::size_t i = 0; i < q.size(); ++i) {
             q[i] = 0.5L * (w_minmax.first / vertices[i].w);
         }
-        triangle.q = vertex_plane(triangle, vertices, [&q](const ScreenVertex&, std::size_t i) {
+        const auto scaled = [](const Plane& plane) {
+            return Plane{scaled_value(plane.seed), scaled_value(plane.step_x), scaled_value(plane.step_y)};
+        };
+        source.q = scaled(corner_plane(source.points, corner_values([&q](const ScreenVertex&, std::size_t i) {
             return std::ldexp(q[i], 37);
-        });
-        triangle.u = vertex_plane(triangle, vertices, [&q](const ScreenVertex& vertex, std::size_t i) {
+        })));
+        source.u = scaled(corner_plane(source.points, corner_values([&q](const ScreenVertex& vertex, std::size_t i) {
             return std::ldexp(vertex.u * q[i], 27);
-        });
-        triangle.v = vertex_plane(triangle, vertices, [&q](const ScreenVertex& vertex, std::size_t i) {
+        })));
+        source.v = scaled(corner_plane(source.points, corner_values([&q](const ScreenVertex& vertex, std::size_t i) {
             return std::ldexp(vertex.v * q[i], 27);
-        });
+        })));
     }
-    validate_triangle(triangle);
+    auto triangle = derive_triangle(source, state);
+    if (triangle) validate_triangle(*triangle);
     return triangle;
 }
 
@@ -536,58 +529,25 @@ std::vector<std::array<ScreenVertex, 3>> clip_project_triangle(
 }
 
 void validate_triangle(const Triangle& triangle) {
-    validate_state(triangle.state);
-    for (const auto point : triangle.snapped) {
-        // A GPU-setup triangle may extend into its 14/13-bit guard band.
-        if (triangle.source ? !vertex_point_valid(point)
-                            : (point.x < 0 || point.x > 16 * screen_width ||
-                               point.y < 0 || point.y > 16 * screen_height)) {
-            throw std::invalid_argument("snapped triangle vertex outside Q4 viewport");
-        }
+    // Only the source reaches the GPU, so every derived field must be exactly
+    // what the GPU will compute from it.
+    const auto expected = derive_triangle(triangle.source, triangle.state);
+    if (!expected) throw std::invalid_argument("triangle source draws nothing");
+    const auto same_plane = [](const Plane& a, const Plane& b) {
+        return a.seed == b.seed && a.step_x == b.step_x && a.step_y == b.step_y;
+    };
+    bool same = same_bounds(expected->bounds, triangle.bounds) &&
+        same_plane(expected->z, triangle.z) && same_plane(expected->r, triangle.r) &&
+        same_plane(expected->g, triangle.g) && same_plane(expected->b, triangle.b) &&
+        same_plane(expected->q, triangle.q) && same_plane(expected->u, triangle.u) &&
+        same_plane(expected->v, triangle.v);
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto& a = expected->edges[i];
+        const auto& b = triangle.edges[i];
+        same = same && expected->snapped[i] == triangle.snapped[i] &&
+               a.a == b.a && a.b == b.b && a.c == b.c && a.inclusive == b.inclusive;
     }
-    if (area(triangle.snapped) <= 0) {
-        throw std::invalid_argument("triangle area must be positive");
-    }
-    for (std::size_t i = 0; i < triangle.edges.size(); ++i) {
-        const auto expected = make_edge(triangle.snapped[i], triangle.snapped[(i + 1) % 3]);
-        const auto actual = triangle.edges[i];
-        if (actual.a != expected.a || actual.b != expected.b || actual.c != expected.c ||
-            actual.inclusive != expected.inclusive) {
-            throw std::invalid_argument("triangle edge does not match snapped geometry");
-        }
-    }
-    if (!same_bounds(triangle.bounds, triangle_bounds(triangle.snapped, triangle.state.scissor))) {
-        throw std::invalid_argument("triangle bounds or immutable sample anchor are inconsistent");
-    }
-    if (triangle.state.depth_test || triangle.state.depth_write) {
-        preflight(triangle.z, triangle.bounds);
-    }
-    if (needs_color_planes(triangle.state)) {
-        preflight(triangle.r, triangle.bounds);
-        preflight(triangle.g, triangle.bounds);
-        preflight(triangle.b, triangle.bounds);
-    }
-    if (needs_texture(triangle.state)) {
-        preflight(triangle.q, triangle.bounds);
-        preflight(triangle.u, triangle.bounds);
-        preflight(triangle.v, triangle.bounds);
-    }
-    if (triangle.source) {
-        // A GPU-setup triangle carries only its vertices to the GPU, so its
-        // derived fields must be exactly what the GPU will compute.
-        const auto expected = compute_vertex_triangle(*triangle.source, triangle.state);
-        const auto same_plane = [](const Plane& a, const Plane& b) {
-            return a.seed == b.seed && a.step_x == b.step_x && a.step_y == b.step_y;
-        };
-        if (!expected || expected->snapped[0] != triangle.snapped[0] ||
-            expected->snapped[1] != triangle.snapped[1] || expected->snapped[2] != triangle.snapped[2] ||
-            !same_bounds(expected->bounds, triangle.bounds) ||
-            !same_bounds(expected->state.scissor, triangle.state.scissor) || !same_plane(expected->z, triangle.z) ||
-            !same_plane(triangle.r, Plane{}) || !same_plane(triangle.g, Plane{}) ||
-            !same_plane(triangle.b, Plane{}) || !same_plane(triangle.q, Plane{}) ||
-            !same_plane(triangle.u, Plane{}) || !same_plane(triangle.v, Plane{}))
-            throw std::invalid_argument("vertex triangle differs from its GPU setup");
-    }
+    if (!same) throw std::invalid_argument("triangle differs from the setup of its record");
 }
 
 bool covered(const Triangle& triangle, int x, int y) {
@@ -615,7 +575,7 @@ Point texture_coordinates(const Triangle& triangle, int x, int y) {
     }
     const int dx = x - triangle.bounds.x0;
     const int dy = y - triangle.bounds.y0;
-    const auto q = triangle.q.at(dx, dy);
+    const auto q = wrap_plane(triangle.q.at(dx, dy), q_plane_bits);
     if (q < (std::int64_t{1} << 29) || q > (std::int64_t{1} << 37)) {
         throw std::invalid_argument("sample reciprocal W outside supported domain");
     }
@@ -627,7 +587,8 @@ Point texture_coordinates(const Triangle& triangle, int x, int y) {
         }
         return static_cast<int>(result);
     };
-    return {reconstruct(triangle.u.at(dx, dy)), reconstruct(triangle.v.at(dx, dy))};
+    return {reconstruct(wrap_plane(triangle.u.at(dx, dy), uv_plane_bits)),
+            reconstruct(wrap_plane(triangle.v.at(dx, dy), uv_plane_bits))};
 }
 
 std::vector<Point> line_pixels(Point a, Point b) {

@@ -11,20 +11,20 @@
   "source_sha256": {
     "rtl/uv_mult.v": "6b30e0fa2cbb16b10deeb0b0e005fcbb3b04a0f15f6b8b5307a155f02c3243c0",
     "rtl/uv_pipeline.v": "94efd7e5198d5ff24398d6cbd6e8ff031da96b71214dde32758569b37a4479c9",
-    "rtl/gpu/nano_fragment_pipeline.sv": "d35ba4e1bec3d7f5be6e12c152ea0e0f2e6d60eff89d04a0db3f900cf476e164",
-    "rtl/gpu/nano_gpu_core.sv": "a3e05452ec665d7d5321941f7a902f0e5f4251f9f930ea5bd815a457047ddfbf",
-    "rtl/gpu/nano_host_link.sv": "a0fca00ff4b5aefcaf066cd492a63fb6796f5c26dfb069ee45e0d1914daafd5e",
+    "rtl/gpu/nano_fragment_pipeline.sv": "833d7921352004c69d9edd76ca40987814bf9f04df0a77b5e607e86cb6f689e3",
+    "rtl/gpu/nano_gpu_core.sv": "3b4939366686e3667cdd8b200c356c77defa4114627d8f59d0f34635be32fad8",
+    "rtl/gpu/nano_host_link.sv": "8a668c82708f35889964f548ed21d417fd157466c0e19e3151e8007b9352de6e",
+    "rtl/gpu/nano_record_setup.sv": "2f53c959763bba296518ba08834cc226575ba8d8b11eb7ed0e1286763f5c582a",
     "rtl/gpu/nano_scanout.sv": "ba8f6e7857f9d1d634cc7a1549ba0ceb74f69b25060c1ac799a27f600562ccb0",
     "rtl/gpu/nano_sdp16.sv": "2e7b56e811c74e19f8467ddbb0ccc7b0b785169287baed617f89181ad3b22fd4",
     "rtl/gpu/nano_sdp32.sv": "eaffbf55730bffdc9f7e2796ab3d65389c97233d7f4a265800ceb203fa0b5769",
     "rtl/gpu/nano_sdp36.sv": "3c93271a20fe7250037ff5a48842fae201de910027f36b1614ba57f746a72bc5",
     "rtl/gpu/nano_sdp8.sv": "5662dd1989ea86fec591284f5111b5da60f310493036b3c44c74800cb14e4bc9",
-    "rtl/gpu/nano_sdram_service.sv": "aedc4a739c2b38839d7e632415b6e7a17c18d4ceb18c9c34563360e8fa17db80",
+    "rtl/gpu/nano_sdram_service.sv": "7ef96139a08667e8c8190cb16328d6edd8047d017e3f401cf8eca21004be3c39",
     "rtl/gpu/nano_texture_cache.sv": "bd5acfb45eef0f7e172b6ae2f02953f8b27c47f254acd2ee19a2bb47f8f37e83",
-    "rtl/gpu/nano_tile_renderer.sv": "380837f04916e65a8cb59d1dd785afb7e6521358e20a3a832c41255a3f29e9a6",
+    "rtl/gpu/nano_tile_renderer.sv": "c9f9f5a86cb8157914e00d4cbfc1265805aa37ee44467da69e1399703565afe5",
     "rtl/gpu/nano_tmds.sv": "bb3386174270cb28e696a20e722495ba48e6eff231591aaa69793f664ede038e",
-    "rtl/gpu/nano_triangle_setup.sv": "4ad2b2e48a64b2a9cf517d52f390f1d552d09ec4735e97bbdd5a1df0f66b6d84",
-    "rtl/board/tang20k_top.sv": "7d33034519bf9330af91d3733aac239c34545b5f6b045f1c19b65c7a8bb97149",
+    "rtl/board/tang20k_top.sv": "d0a3d32734c6b55fdc952aeabc73462c62baf9861445f8af981b8d6778fbb74f",
     "rtl/board/tang20k.cst": "e7823b811c12a5b7084bc6e6ffae1a2bcd8bf345766c144d0c97947164818722",
     "scripts/build-tang20k.py": "1c52f8b26a51e3d43f062179b5cb4a7e8d2ca83380d09901a7c58f07c5b2589d",
     "scripts/rtl-generate-rom.py": "e8bbfb54cc2a5770eba6fb9ceca6b85b9b6bfff52ea00c526647291afdefdac7",
@@ -47,7 +47,7 @@
   "agents_exception": "AGENTS.md addenda 2026-11-07 and 2026-11-13: the SiP SDRAM connection cannot be checked from an encrypted Gowin netlist (see netlist_encrypted); the user keeps the toolchain whose image reaches the faster clock.",
   "sip_pins_verified": false,
   "timing_scope": "Gowin static timing on its own placement; external SDRAM/parallel-bus margins require hardware measurement",
-  "functional_report_sha256": "ed1547c6c3d3992d8e36d1618da9705f0b892cb0ea21cc161da7d1aef8c55eb1",
+  "functional_report_sha256": "3a699cff7ed6bf3ff14fac09adb307924d2b4cdf6665e19d7641764174af827c",
   "gowin_returncode": 0,
   "synthesized": true,
   "placed": true,
@@ -59,49 +59,49 @@
   "fmax": {
     "clk27": {
       "constraint_mhz": 27.0,
-      "achieved_mhz": 461.161
+      "achieved_mhz": 406.146
     },
     "gpu_hclk": {
       "constraint_mhz": 25.2,
-      "achieved_mhz": 33.759
+      "achieved_mhz": 29.833
     },
     "core_clk": {
       "constraint_mhz": 58.5,
-      "achieved_mhz": 58.749
+      "achieved_mhz": 69.057
     },
     "pixel_div/CLKOUT.default_gen_clk": {
       "constraint_mhz": 25.2,
-      "achieved_mhz": 75.24
+      "achieved_mhz": 84.488
     }
   },
   "violations_listed": [
     {
-      "slack_ns": -5.682,
-      "from": "poweron_0_s0/Q",
+      "slack_ns": -2.204,
+      "from": "poweron_6_s0/Q",
       "to": "pixel_reset_pipe_0_s0/PRESET"
     },
     {
-      "slack_ns": -5.682,
-      "from": "poweron_0_s0/Q",
+      "slack_ns": -2.204,
+      "from": "poweron_6_s0/Q",
       "to": "pixel_reset_pipe_1_s0/PRESET"
     },
     {
-      "slack_ns": -0.43,
+      "slack_ns": -0.257,
       "from": "pixel_reset_pipe_1_s0/Q",
       "to": "video/lanes[0].serializer/serializer/RESET"
     },
     {
-      "slack_ns": -0.43,
+      "slack_ns": -0.257,
       "from": "pixel_reset_pipe_1_s0/Q",
       "to": "video/lanes[1].serializer/serializer/RESET"
     },
     {
-      "slack_ns": -0.43,
+      "slack_ns": -0.257,
       "from": "pixel_reset_pipe_1_s0/Q",
       "to": "video/lanes[2].serializer/serializer/RESET"
     },
     {
-      "slack_ns": -0.43,
+      "slack_ns": -0.257,
       "from": "pixel_reset_pipe_1_s0/Q",
       "to": "video/lanes[3].serializer/serializer/RESET"
     }
@@ -113,16 +113,16 @@
   },
   "timing_passed": true,
   "resources": {
-    "Logic": "19620/20736  95%",
-    "Register": "9331/15915  59%",
+    "Logic": "16482/20736  80%",
+    "Register": "8250/15915  52%",
     "I/O Port": "26",
-    "BSRAM": "92%",
-    "DSP": "63%",
+    "BSRAM": "87%",
+    "DSP": "61%",
     "PLL": "2/2(100%)",
     "CLKDIV": "1/8(13%)"
   },
   "inputs_changed": [],
   "bitstream_generated": true,
-  "bitstream_sha256": "9d7f27140526d57bdccf491116fda53bd936ffe4b2b0e32cee6046618e167c47",
+  "bitstream_sha256": "dc4286948ede2e843edcdaba2db8445526d4af02a8a968e693afbf35a8ef5d35",
   "bitstream_bytes": 7264137
 }

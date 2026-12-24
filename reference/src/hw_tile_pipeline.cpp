@@ -270,14 +270,14 @@ struct OpaqueTile::Impl {
     Color sample_factor() const {
         if (triangle_draw && draw_state.color_write &&
             (draw_state.shade == ShadeMode::Gouraud || draw_state.shade == ShadeMode::TextureGouraudModulate))
-            return {static_cast<std::uint8_t>(quantize_q16(plane_current[1], 255)),
-                    static_cast<std::uint8_t>(quantize_q16(plane_current[2], 255)),
-                    static_cast<std::uint8_t>(quantize_q16(plane_current[3], 255))};
+            return {static_cast<std::uint8_t>(quantize_q16(wrap_plane(plane_current[1], color_plane_bits), 255)),
+                    static_cast<std::uint8_t>(quantize_q16(wrap_plane(plane_current[2], color_plane_bits), 255)),
+                    static_cast<std::uint8_t>(quantize_q16(wrap_plane(plane_current[3], color_plane_bits), 255))};
         return draw_state.color;
     }
     std::uint32_t sample_depth() const {
         if (!(draw_state.depth_test || draw_state.depth_write)) return 0;
-        return triangle_draw ? quantize_q16(plane_current[0], depth_max) : constant_depth;
+        return triangle_draw ? quantize_q16(wrap_plane(plane_current[0], depth_plane_bits), depth_max) : constant_depth;
     }
     void sync_texture_statistics() {
         const auto& t = texture.statistics();
@@ -522,7 +522,9 @@ void OpaqueTile::tick(bool enable) {
                 for (std::size_t i = 0; i < 3; ++i)
                     inside = inside && (p.edge_current[i] > 0 ||
                         (p.edge_current[i] == 0 && p.triangle.edges[i].inclusive));
-                input.q = p.plane_current[4]; input.u = p.plane_current[5]; input.v = p.plane_current[6];
+                input.q = wrap_plane(p.plane_current[4], q_plane_bits);
+                input.u = wrap_plane(p.plane_current[5], uv_plane_bits);
+                input.v = wrap_plane(p.plane_current[6], uv_plane_bits);
             } else {
                 point = p.walker.sample(); px = point.x; py = point.y; inside = point.covered;
                 input.source_x = point.source_x; input.source_y = point.source_y;

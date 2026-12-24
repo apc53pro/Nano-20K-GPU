@@ -8,6 +8,7 @@ require their separate integration and qualification checks.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -39,15 +40,22 @@ def main():
     rtl = [ROOT / name for name in (
         "rtl/gpu/nano_sdp16.sv", "rtl/uv_mult.v", "rtl/uv_pipeline.v",
         "rtl/gpu/nano_fragment_pipeline.sv", "rtl/gpu/nano_tile_renderer.sv",
-        "rtl/gpu/nano_sdp32.sv", "rtl/gpu/nano_sdp36.sv", "rtl/gpu/nano_triangle_setup.sv")]
-    tests = [ROOT / "rtl/tests" / name for name in (
-        "generate_tile_vectors.cpp", "tile_renderer_tb.sv",
-        "tile_renderer_fault_tb.sv", "fragment_throughput_tb.sv",
-        "tile_quantize_tb.sv", "sdp32_tb.sv", "tile_coefficient_throughput_tb.sv",
-        "tile_record_compact_tb.sv", "fragment_coordinate_skid_tb.sv", "tile_step_control_tb.sv", "tile_setup_tb.sv",
-        "fragment_conservative_ready_tb.sv", "tile_edge_setup_tb.sv", "nano_triangle_setup_divider_tb.sv",
-        "tile_attachment_pair_tb.sv", "tile_short_record_tb.sv", "tile_rectangle_pair_tb.sv",
-        "tile_offset_batch_tb.sv", "tile_uncovered_batch_tb.sv")]
+        "rtl/gpu/nano_sdp32.sv", "rtl/gpu/nano_sdp36.sv", "rtl/gpu/nano_record_setup.sv")]
+    benches = {top: ROOT / "rtl/tests" / name for top, name in (
+        ("nano_tile_testbench", "tile_renderer_tb.sv"),
+        ("nano_record_setup_tb", "record_setup_tb.sv"),
+        ("nano_tile_fault_tb", "tile_renderer_fault_tb.sv"),
+        ("nano_fragment_throughput_tb", "fragment_throughput_tb.sv"),
+        ("nano_tile_quantize_tb", "tile_quantize_tb.sv"),
+        ("nano_sdp32_tb", "sdp32_tb.sv"),
+        ("nano_tile_coefficient_throughput_tb", "tile_coefficient_throughput_tb.sv"),
+        ("nano_fragment_coordinate_skid_tb", "fragment_coordinate_skid_tb.sv"),
+        ("nano_fragment_conservative_ready_tb", "fragment_conservative_ready_tb.sv"),
+        ("nano_tile_attachment_pair_tb", "tile_attachment_pair_tb.sv"),
+        ("nano_tile_rectangle_pair_tb", "tile_rectangle_pair_tb.sv"))}
+    generator_source = ROOT / "rtl/tests/generate_tile_vectors.cpp"
+    draw_unit = ROOT / "rtl/tests/tile_draw_unit.sv"
+    tests = [generator_source, draw_unit] + list(benches.values())
     oracle = [ROOT / "reference/src" / name for name in (
         "setup.cpp", "renderer.cpp", "hw_protocol.cpp", "hw_walker2d.cpp")]
     inputs = rtl + tests + oracle + [ROOT / "scripts" / name for name in (
@@ -65,51 +73,66 @@ def main():
     # this executable; the expected pixels come from RenderMode::Monolithic.
     HDL["run"](compiler + ["-std=c++17", "-O2", "-Wall", "-Wextra",
         "-DNANO_GPU_ORACLE_ONLY", "-I" + str(ROOT / "reference/include"),
-        str(tests[0])] + list(map(str, oracle)) + ["-o", str(generator)],
+        str(generator_source)] + list(map(str, oracle)) + ["-o", str(generator)],
         build / "oracle-compile.log")
     vectors = build / "tile-vectors.txt"
-    print(HDL["run"]([str(generator), str(vectors)], build / "oracle-generation.log").strip())
+    setups = build / "setup-vectors.txt"
+    print(HDL["run"]([str(generator), str(vectors), str(setups)], build / "oracle-generation.log").strip())
     sources = [rtl[0], rtl[1], seed] + rtl[2:]
     results = []
-    for top, testbench, arguments in (
-        ("nano_tile_testbench", tests[1], ["+vectors=" + str(vectors)]),
-        ("nano_tile_fault_tb", tests[2], []),
-        ("nano_fragment_throughput_tb", tests[3], []),
-        ("nano_tile_quantize_tb", tests[4], []),
-        ("nano_sdp32_tb", tests[5], []),
-        ("nano_tile_coefficient_throughput_tb", tests[6], []),
-        ("nano_tile_record_compact_tb", tests[7], []),
-        ("nano_fragment_coordinate_skid_tb", tests[8], []),
-        ("nano_tile_step_control_tb", tests[9], []),
-        ("nano_tile_setup_tb", tests[10], []),
-        ("nano_fragment_conservative_ready_tb", tests[11], []),
-        ("nano_tile_edge_setup_tb", tests[12], []),
-        ("nano_triangle_setup_divider_tb", tests[13], []),
-        ("nano_tile_attachment_pair_tb", tests[14], []),
-        ("nano_tile_short_record_tb", tests[15], []),
-        ("nano_tile_rectangle_pair_tb", tests[16], []),
-        ("nano_tile_offset_batch_tb", tests[17], []),
-        ("nano_tile_uncovered_batch_tb", tests[18], []),
-    ):
-        binary = build / (top + ".vvp")
-        HDL["run"](HDL["tool"]("iverilog") + ["-g2012", "-s", top, "-o", str(binary)] +
-                   list(map(str, sources)) + [str(testbench)], build / (top + "-compile.log"))
-        output = HDL["run"](HDL["tool"]("vvp") + [str(binary)] + arguments,
-                            build / (top + ".log"))
+
+    def compile_bench(top):
+        HDL["run"](HDL["tool"]("iverilog") + ["-g2012", "-s", top, "-o", str(build / (top + ".vvp"))] +
+                   list(map(str, sources + [draw_unit, benches[top]])), build / (top + "-compile.log"))
+
+    def simulate(job):
+        top, name, arguments = job
+        return HDL["run"](HDL["tool"]("vvp") + [str(build / (top + ".vvp"))] + arguments, build / (name + ".log"))
+
+    # Independent single-threaded simulations: the long tile comparison runs
+    # as slices of its vector file, everything side by side.
+    slices = 4
+    jobs = [("nano_tile_testbench", f"nano_tile_testbench-{i}",
+             ["+vectors=" + str(vectors), f"+shard={i}", f"+shards={slices}"]) for i in range(slices)]
+    jobs += [(top, top, ["+vectors=" + str(setups)] if top == "nano_record_setup_tb" else [])
+             for top in benches if top != "nano_tile_testbench"]
+    with ThreadPoolExecutor(max_workers=max(1, min(8, (os.cpu_count() or 2) - 1))) as pool:
+        list(pool.map(compile_bench, benches))
+        outputs = list(pool.map(simulate, jobs))
+    logs = {}
+    for (top, _, _), output in zip(jobs, outputs):
+        logs[top] = logs.get(top, "") + output
+    for top, output in logs.items():
         if top == "nano_tile_testbench":
-            match = re.search(r"(\d+)/(\d+) tile oracle cases passed", output)
-            if not match or match[1] != match[2] or int(match[1]) < 25:
+            passed = [int(count) for count in re.findall(r"^(\d+) tile oracle cases passed", output, re.M)]
+            paths = re.findall(r"PASS raster paths: records(\d+) draws(\d+) skips(\d+) row_exits(\d+) strips(\d+)", output)
+            expected = int(vectors.read_text().split(None, 1)[0])
+            if len(passed) != slices or len(paths) != slices or sum(passed) != expected or expected < 203:
                 raise RuntimeError("canonical tile test did not report all cases passing")
-            result = {"top": top, "passed": True, "tile_cases": int(match[1]),
-                      "attachment_samples_compared": 1024 * int(match[1])}
+            records, draws, skips, row_exits, strips = (sum(map(int, column)) for column in zip(*paths))
+            result = {"top": top, "passed": True, "tile_cases": expected,
+                      "attachment_samples_compared": 1024 * expected, "records": records, "draws": draws,
+                      "uncovered_batches": skips, "row_exits": row_exits, "strip_second_triangles": strips}
+            print(f"{expected} tile oracle cases passed: {records} records, {strips} strips", flush=True)
+        elif top == "nano_record_setup_tb":
+            match = re.search(r"PASS record setup: records(\d+) malformed(\d+) draws(\d+) second(\d+) dropped(\d+) "
+                              r"uncovered(\d+) abandoned(\d+) planes(\d+) longest(\d+) mean(\d+)", output)
+            if not match or int(match[1]) < 6000 or int(match[2]) < 1000 or int(match[4]) < 500 or int(match[7]) < 500:
+                raise RuntimeError("record setup did not match the reference for every record")
+            names = ("records", "malformed_records", "draws", "strip_second_triangles", "dropped_triangles",
+                     "uncovered_rejections", "abandoned_records", "plane_words_compared", "longest_setup_clocks",
+                     "mean_setup_clocks")
+            result = {"top": top, "passed": True, "reference": "reference/src/setup.cpp and decode_record",
+                      **{name: int(value) for name, value in zip(names, match.groups())}}
             print(match[0], flush=True)
         elif top == "nano_tile_fault_tb":
-            match = re.search(r"PASS (\d+) malformed/numeric records", output)
-            if not match or int(match[1]) < 28:
-                raise RuntimeError("fault test did not report all records passing")
-            result = {"top": top, "passed": True, "rejected_records": int(match[1]),
-                      "fault_write_suppression": True, "reset_preserves_attachments": True}
-            print(f"{match[1]} malformed/numeric, fault suppression and reset cases passed", flush=True)
+            match = re.search(r"PASS renderer faults: malformed(\d+) held(\d+) pixels_before_fault(\d+)", output)
+            if not match or int(match[1]) != 9 or int(match[2]) != 9:
+                raise RuntimeError("fault test did not report all cases")
+            result = {"top": top, "passed": True, "malformed_records": int(match[1]),
+                      "held_configuration_edges": int(match[2]),
+                      "texture_fault_stops_writes": True, "reset_preserves_attachments": True}
+            print(match[0], flush=True)
         elif top == "nano_fragment_throughput_tb":
             matches = re.findall(r"PASS\s+(sprite|triangle):1024 consecutive accepts and commits, elapsed(\d+)", output)
             if {name for name, _ in matches} != {"sprite", "triangle"}:
@@ -121,13 +144,13 @@ def main():
             for name, edges in matches:
                 print(f"{name}: 1024 consecutive accepts and commits in {edges} edges", flush=True)
         elif top == "nano_tile_quantize_tb":
-            match = re.search(r"PASS (\d+) full-width/RNE quantizer vectors", output)
+            match = re.search(r"PASS (\d+) plane-width/RNE quantizer vectors", output)
             if not match or int(match[1]) < 1000000:
                 raise RuntimeError("narrow quantizer equivalence cases did not all pass")
             result = {"top": top, "passed": True,
                       "quantizer_vectors": int(match[1]),
                       "converters": ["RGB8", "D24"],
-                      "reference": "Full-width signed saturation and ties-to-even rounding"}
+                      "reference": "Signed saturation of the kept plane bits and ties-to-even rounding"}
             print(match[0], flush=True)
         elif top == "nano_sdp32_tb":
             if "PASS native SDPB512x32 timing, enables, endpoints and reset retention" not in output:
@@ -136,29 +159,15 @@ def main():
                       "independent_clocks": True, "reset_preserves_memory": True}
             print("Native SDPB512x32 timing, enables and reset cases passed", flush=True)
         elif top == "nano_tile_coefficient_throughput_tb":
-            matches = re.findall(r"PASS tile\s+(sprite|triangle|minseed):1024 consecutive accepts and commits, elapsed(\d+)", output)
-            if {name for name, _ in matches} != {"sprite", "triangle", "minseed"}:
+            matches = re.findall(r"PASS tile\s+(sprite|triangle):1024 consecutive accepts and commits, elapsed(\d+)", output)
+            if {name for name, _ in matches} != {"sprite", "triangle"}:
                 raise RuntimeError("tile coefficient lookahead did not prove all II1/seed cases")
             result = {"top": top, "passed": True,
                       "coefficient_streams": [{"kind": name, "accepted_consecutively": 1024,
                           "retired_consecutively": 1024, "elapsed_edges": int(edges)}
-                          for name, edges in matches], "reverse_command_loading": True,
-                      "last_seed_write_with_command_launch": True}
+                          for name, edges in matches]}
             for name, edges in matches:
                 print(f"Tile {name}: 1024 consecutive accepts and commits in {edges} edges", flush=True)
-        elif top == "nano_tile_record_compact_tb":
-            match = re.search(r"PASS (\d+) raw32/compact record validation and clipping vectors", output)
-            if not match or int(match[1]) < 100000:
-                raise RuntimeError("compact header did not preserve full-width record acceptance")
-            setup_match = re.search(r"PASS (\d+) staged raw32 clipping/validation checkpoints", output)
-            if not setup_match or int(setup_match[1]) < 1000:
-                raise RuntimeError("registered setup did not preserve full-width validation and clipping")
-            result = {"top": top, "passed": True, "raw_record_vectors": int(match[1]),
-                      "staged_setup_checkpoints": int(setup_match[1]),
-                      "no_side_effects_before_validation": True,
-                      "full_width_acceptance_reference": True, "arbitrary_word_order": True,
-                      "error_sentinel_rewrites": True, "viewport_intersections": True}
-            print(match[0], flush=True)
         elif top == "nano_fragment_coordinate_skid_tb":
             matches = re.findall(r"PASS coordinate skid bits(16|32):(\d+) ordered requests/commits", output)
             if {bits for bits, _ in matches} != {"16", "32"} or any(int(count) < 1088 for _, count in matches):
@@ -170,20 +179,6 @@ def main():
                       "held_request_identity": True, "factor_tag_order": True,
                       "reset_cancels_full_skid": True}
             print("Full32/tile16 coordinate skid stalls, identities, factors and reset cases passed", flush=True)
-        elif top == "nano_tile_step_control_tb":
-            match = re.search(r"PASS (\d+) signed plane/edge overflow timing cases and (\d+) clipped span traces", output)
-            if not match or int(match[1]) != 44 or int(match[2]) != 32:
-                raise RuntimeError("tile step control did not preserve overflow edges and every clipped width")
-            if "PASS 3 row-exit skipped edge-underflow cases" not in output:
-                raise RuntimeError("tile step control consumed an edge sum skipped by row exit")
-            result = {"top": top, "passed": True, "overflow_and_final_sample_cases": int(match[1]),
-                      "clipped_span_traces": int(match[2]), "exact_fault_edge": True,
-                      "same_edge_busy_clear": True, "pending_sample_write_suppression": True,
-                      "unconsumed_final_overflow_ignored": True,
-                      "row_exit_skipped_edge_underflow_cases": 3,
-                      "all_plane_edge_sign_and_direction_combinations": True,
-                      "clipped_origin": [608, 448], "height_per_span": 32}
-            print(match[0], flush=True)
         elif top == "nano_fragment_conservative_ready_tb":
             matches = re.findall(r"PASS conservative ready bits(16|32):(\d+) cases,.*checks(\d+)/(\d+)/(\d+)/(\d+)", output)
             if ({bits for bits, *_ in matches} != {"16", "32"} or
@@ -200,42 +195,6 @@ def main():
                       "texture_requests_may_reorder_by_tag": True, "retirement_is_ordered": True,
                       "blocked_rejection_cannot_overwrite_depth_stage": True}
             print("Conservative readiness: full32/tile16 warm II1, blocked holds and ordered rejection cases passed", flush=True)
-        elif top == "nano_tile_edge_setup_tb":
-            match = re.search(r"PASS edge setup: equations(\d+) resets(\d+) overflows(\d+) reuse(\d+) max_edges(\d+)", output)
-            if (not match or tuple(map(int, match.groups()[:4])) != (36, 9, 6, 3) or
-                    not 1 <= int(match[5]) <= 9):
-                raise RuntimeError("pipelined edge setup did not preserve signed equations, reset and overflow rejection")
-            result = {"top": top, "passed": True, "signed64_edge_equation_cases": int(match[1]),
-                      "setup_reset_positions": int(match[2]), "signed32_overflow_cases": int(match[3]),
-                      "retained_record_reuse_cases": int(match[4]), "maximum_setup_edges": int(match[5]),
-                      "clipped_start_and_signed18_endpoints": True,
-                      "all_three_edges_checked_before_raster": True,
-                      "setup_fault_and_reset_preserve_attachments": True}
-            print(match[0], flush=True)
-        elif top == "nano_triangle_setup_divider_tb":
-            match = re.search(r"PASS triangle divider: records(\d+) reverse(\d+) resets(\d+) "
-                              r"zero_edges(\d+) below_edges(\d+) threshold_edges(\d+)", output)
-            cadence = re.search(r"PASS radix-four cadence: divisions(\d+) digits(f) terminal(f) "
-                                r"min_pairs(\d+) max_pairs(\d+) pair_resets(\d+) tail_resets(\d+)", output)
-            if (not match or tuple(map(int, match.groups()[:3])) != (49, 22, 5) or
-                    int(match[6]) != int(match[5]) + 5 or int(match[4]) > int(match[5]) or
-                    not cadence or tuple(map(int, (cadence[1], *cadence.groups()[3:]))) != (100, 17, 21, 2, 2)):
-                raise RuntimeError("triangle divider did not preserve signed arithmetic, radix-four cadence and terminal bit")
-            result = {"top": top, "passed": True, "public_record_cases": int(match[1]),
-                      "reverse_winding_cases": int(match[2]), "active_reset_cases": int(match[3]),
-                      "zero_gradient_setup_edges": int(match[4]),
-                      "below_threshold_setup_edges": int(match[5]), "at_threshold_setup_edges": int(match[6]),
-                      "reference": "Independent signed64 division, saturated half-away gradients and floored seed",
-                      "exact_gradient_and_seed_words": True, "both_gradient_signs": True,
-                      "strict_threshold_and_saturation_boundaries": True,
-                      "rounding_tie_and_nearest_each_side_both_signs": True,
-                      "retained_record_reuse_after_reset": True,
-                      "radix_four": {"completed_divisions_traced": int(cadence[1]),
-                          "digits_checked": [0, 1, 2, 3], "signed_terminal_bit_pairs_checked": 4,
-                          "minimum_paired_clocks": int(cadence[4]), "maximum_paired_clocks": int(cadence[5]),
-                          "paired_step_reset_cases": int(cadence[6]), "last_rounding_bit_reset_cases": int(cadence[7])}}
-            print(match[0], flush=True)
-            print(cadence[0], flush=True)
         elif top == "nano_tile_attachment_pair_tb":
             match = re.search(r"PASS paired attachments: pairs(\d+) single_color(\d+) single_depth(\d+) reads(\d+) clearback(\d+) held(\d+)", output)
             if not match or tuple(map(int, match.groups())) != (512, 1024, 1024, 3585, 512, 16):
@@ -247,19 +206,9 @@ def main():
                       "all_tile_pixels_and_boundaries": True, "reset_preserves_attachment_contents": True,
                       "single_writes_preserve_other_lane_and_attachment": True}
             print(match[0], flush=True)
-        elif top == "nano_tile_short_record_tb":
-            match = re.search(r"PASS short records: cases(\d+) pixels(\d+) textures(\d+) keyed(\d+) reset(\d+)", output)
-            if not match or tuple(map(int, match.groups())) != (4, 4096, 12, 1, 1):
-                raise RuntimeError("short 2D prefixes did not preserve pixels/depth across stale triangle tails and reset")
-            result = {"top": top, "passed": True, "short_prefix_cases": int(match[1]),
-                      "complete_attachment_pixels_checked": int(match[2]), "sprite_samples": int(match[3]),
-                      "keyed_pixel_preserves_color_and_depth": True, "reset_interleaving_cases": int(match[5]),
-                      "rectangle_line_sprite_prefixes_only": True, "stale_triangle_planes_and_edges_ignored": True,
-                      "no_coefficient_ram_read_or_seed_stage_for_2d": True, "constant_d24_unchanged": True}
-            print(match[0], flush=True)
         elif top == "nano_tile_rectangle_pair_tb":
             match = re.search(
-                r"PASS rectangle pairs: cases(\d+) pixels(\d+) paired(\d+) reset1 fault1", output)
+                r"PASS rectangle pairs: cases(\d+) pixels(\d+) paired(\d+) reset1 malformed1", output)
             if not match or tuple(map(int, match.groups())) != (72, 75776, 1043):
                 raise RuntimeError("rectangle pairs did not preserve exact attachment values or raster issue counts")
             result = {"top": top, "passed": True, "rectangle_cases": int(match[1]),
@@ -268,44 +217,8 @@ def main():
                       "independent_d24_tests_and_write_enables": True,
                       "pending_pair_reset_and_malformed_record_checked": True}
             print(match[0], flush=True)
-        elif top == "nano_tile_offset_batch_tb":
-            match = re.search(r"PASS batched offsets: cases(\d+) Yfaults(\d+) Xfaults(\d+) pixels(\d+) "
-                              r"textured(\d+) offset_edges(\d+) serial_edges(\d+) narrow(\d+) wide(\d+)", output)
-            if not match or tuple(map(int, match.groups())) != (100, 4, 4, 100, 1, 1538, 4976, 16, 16):
-                raise RuntimeError("batched offsets changed signed setup, attachments or expected offset-edge count")
-            result = {"top": top, "passed": True, "offset_cases": int(match[1]),
-                      "y_overflow_cases": int(match[2]), "x_overflow_cases": int(match[3]),
-                      "checked_attachment_pixels": int(match[4]), "textured_cases": int(match[5]),
-                      "offset_edges": int(match[6]), "scalar_reference_edges": int(match[7]),
-                      "reference": "Independent signed80 scalar accumulation in Y-then-X order",
-                      "all_residues_and_large_offsets": True, "wider_slope_cancellation_checked": True,
-                      "signed33_inclusive_boundary_cases": int(match[8]),
-                      "nearest_wider_slope_serial_cases": int(match[9]),
-                      "inactive_planes_and_failed_setup_write_suppression_checked": True}
-            print(match[0], flush=True)
-        elif top == "nano_tile_uncovered_batch_tb":
-            match = re.search(r"PASS uncovered batches: cases(\d+) pixels(\d+) stages(\d+) faults(\d+) "
-                              r"row_exits(\d+) pending(\d+) fragments(\d+) textures(\d+)", output)
-            if not match or tuple(map(int, match.groups())) != (19, 19456, 14, 4, 4, 9, 3, 17):
-                raise RuntimeError("uncovered-sample batching changed exact coverage, attachments or scalar fault behavior")
-            result = {"top": top, "passed": True, "raster_cases": int(match[1]),
-                      "checked_attachment_pixels": int(match[2]), "staged_skips": int(match[3]),
-                      "overflow_cases": int(match[4]), "row_exits": int(match[5]),
-                      "pending_pixel_blocks": int(match[6]), "pending_fragment_blocks": int(match[7]),
-                      "retired_texture_samples": int(match[8]),
-                      "reference": "Independent signed64 edge and signed80 plane scalar rasterization",
-                      "exclusive_and_inclusive_edge_ties_checked": True,
-                      "no_access_by_staged_uncovered_samples": True}
-            print(match[0], flush=True)
         else:
-            match = re.search(r"PASS (\d+) empty-descriptor setup cases, (\d+) held configuration edges", output)
-            if not match or int(match[1]) != 4 or int(match[2]) != 20:
-                raise RuntimeError("registered setup did not retain empty-descriptor validation under stalls")
-            result = {"top": top, "passed": True, "empty_descriptor_cases": int(match[1]),
-                      "held_configuration_edges": int(match[2]), "signed_raw_bounds": True,
-                      "cache_rejection_after_empty_configuration": True,
-                      "no_attachment_or_texture_requests": True}
-            print(match[0], flush=True)
+            raise RuntimeError("no result check for " + top)
         results.append(result)
 
     if any(digest(path) != hashes[str(path.relative_to(ROOT))] for path in inputs):
@@ -315,7 +228,7 @@ def main():
               "oracle": "Canonical SRR RenderMode::Monolithic; software hardware-block renderer excluded",
               "texture_boundary": "Ready/valid test responders; cache and SDRAM require separate integration tests",
               "tests": results, "source_sha256": hashes,
-              "generated_sha256": {path.name: digest(path) for path in (seed, vectors)}}
+              "generated_sha256": {path.name: digest(path) for path in (seed, vectors, setups)}}
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print("Renderer RTL results: " + str(report_path))
 

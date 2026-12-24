@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the real Verilated GPU through host/SDRAM/video pins, against SRR."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -27,12 +28,20 @@ def main():
                        "--stats", str(build / (scene + ".json")), "--output", str(build / (scene + ".ppm")),
                        "--scanout-log", str(build / (scene + "-scanout.csv"))])
               for scene in ("showcase", "perspective", "overdraw", "opaque")]
-    for name, options in cases:
-        print("RTL integration: " + name, flush=True)
+    def execute(case):
+        name, options = case
         log = build / (name + ".log")
         with log.open("w", encoding="utf-8") as output:
             completed = subprocess.run([str(executable)] + options, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT)
-        if completed.returncode:
+        print("RTL integration: " + name + (" failed" if completed.returncode else " finished"), flush=True)
+        return completed.returncode
+
+    # Independent single-threaded simulations: run them side by side.
+    with ThreadPoolExecutor(max_workers=min(len(cases), os.cpu_count() or 1)) as pool:
+        codes = list(pool.map(execute, cases))
+    for (name, options), code in zip(cases, codes):
+        log = build / (name + ".log")
+        if code:
             raise RuntimeError(name + " failed:\n" + log.read_text(errors="replace")[-8000:])
         case = {"name": name, "passed": True, "log": str(log)}
         if name != "commands":

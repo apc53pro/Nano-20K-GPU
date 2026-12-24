@@ -124,28 +124,28 @@ struct Edge {
     std::int32_t c = 0;
     bool inclusive = false;
 };
-// The submitted vertices of a GPU-setup (kind 4) flat triangle, in record
-// order: Q4 positions within 0..16383 x 0..8191 and depths as D24 codes with
-// eight fractional bits. `bounds` (pixels, each field 0..2047) is the drawing
-// rectangle: the triangle is drawn within bounds and viewport, so it acts as
-// a scissor; usually it is the triangle's pixel-center bounds.
-// vertex_triangle_setup() defines the triangle the GPU derives from them.
-struct VertexSource {
+// What a triangle record tells the GPU (docs/hardware/compact-records.md).
+// Everything else in Triangle is derived from it, by the GPU and here alike.
+// `points` are Q4 in record order; the third one anchors every plane.
+struct TriangleSource {
     std::array<Point, 3> points{};
-    std::array<std::uint32_t, 3> depth{};
-    Bounds bounds{};
+    // Untextured triangles: one value per corner.
+    std::array<std::uint32_t, 3> depth{};     // D24 code * 256
+    std::array<Color, 3> colors{};
+    // Textured triangles: `seed` is the value at the third corner, the steps
+    // are per pixel. The depth seed is D24 * 256 and its steps are Q16 codes;
+    // every other value must be representable (see scaled_value).
+    Plane depth_plane{}, q{}, u{}, v{};
     bool cull_negative = false;
 };
-// Pixel-center bounds of three Q4 vertices: the usual VertexSource bounds.
-Bounds vertex_bounds(const std::array<Point, 3>& points);
+constexpr int maximum_point = 16375; // Q4; pixel 1023 is the last reachable one.
 struct Triangle {
     std::array<Point, 3> snapped{}; // Q4 subpixel coordinates.
     std::array<Edge, 3> edges{};
     Bounds bounds{};              // Also defines the immutable plane anchor.
     RenderState state{};
     Plane z{}, r{}, g{}, b{}, q{}, u{}, v{};
-    // Set when the GPU computes this triangle's setup (record kind 4).
-    std::optional<VertexSource> source;
+    TriangleSource source{};
 };
 struct Rect {
     Bounds bounds{};
@@ -157,6 +157,8 @@ struct Line {
     RenderState state = overlay_state();
     std::uint32_t depth = 0;
 };
+// Texture pixels one to one. TextureFlatModulate tints them with state.color;
+// Flat and TextureReplace draw them unchanged.
 struct Sprite {
     Bounds bounds{};
     int source_x = 0;
@@ -169,21 +171,32 @@ using TileBins = std::array<std::vector<std::size_t>, tile_count>;
 
 std::int64_t round_even(long double value);
 std::int64_t divide_round_even(std::int64_t numerator, std::int64_t denominator);
+// Plane registers keep only the bits a value between the corners can need and
+// wrap beyond them, which slivers with saturated gradients reach.
+constexpr int depth_plane_bits = 42, color_plane_bits = 28, q_plane_bits = 40, uv_plane_bits = 45;
+constexpr std::int64_t wrap_plane(std::int64_t value, int bits) {
+    const auto sign = std::uint64_t{1} << (bits - 1);
+    const auto kept = static_cast<std::uint64_t>(value) & ((sign << 1) - 1);
+    return static_cast<std::int64_t>(kept ^ sign) - static_cast<std::int64_t>(sign);
+}
 std::uint32_t depth_code(std::int64_t q16);
 std::uint8_t color_code(std::int64_t q16);
 int floor_q16(std::int32_t value);
 std::optional<Triangle> setup_triangle(std::array<ScreenVertex, 3> vertices,
                                       const RenderState& state = {});
-// GPU triangle setup for kind-4 records. Returns no triangle for zero area,
-// culled negative area or empty bounds. The state must be flat and untextured;
-// its scissor is replaced by source.bounds within the viewport. Depth planes
-// use Q16 D24 codes:
-//   G = sign(N) * min(floor(|N|*4096/area + 1/2), 2^42-1), with
-//   N_x = D1*(Y2-Y0) - D2*(Y1-Y0), N_y = D2*(X1-X0) - D1*(X2-X0), Di = Zi-Z0;
-//   value(x,y) = Z0*256 + floor((SX*G_x + SY*G_y + 8)/16),
-//   SX = 16x+8-X0, SY = 16y+8-Y0, anchored at the bounds corner.
-std::optional<Triangle> vertex_triangle_setup(const VertexSource& source,
-                                              const RenderState& state);
+// The nearest value a record plane word can hold: a 28-bit signed mantissa
+// times 16 * 2^k with k at most 11.
+std::int64_t scaled_value(std::int64_t value);
+// The setup the GPU derives from a triangle record. Returns no triangle for
+// zero area, culled negative area or an empty window. Values from corners
+// (depth as D24 * 256, colors as channel * 256) become Q16 planes:
+//   G = sign(N) * min(floor(|N|*4096/|area| + 1/2), 2^42-1), with
+//   N_x = D1*(Y2-Y0) - D2*(Y1-Y0), N_y = D2*(X1-X0) - D1*(X2-X0), Di = Vi-V0.
+// Every plane is evaluated from the third corner:
+//   value(x,y) = V2 + floor((SX*G_x + SY*G_y + 8)/16),
+//   SX = 16x+8-X2, SY = 16y+8-Y2.
+std::optional<Triangle> derive_triangle(const TriangleSource& source,
+                                        const RenderState& state);
 std::vector<std::array<ScreenVertex, 3>> clip_project_triangle(
     const std::array<ClipVertex, 3>& vertices);
 void validate_triangle(const Triangle& triangle);

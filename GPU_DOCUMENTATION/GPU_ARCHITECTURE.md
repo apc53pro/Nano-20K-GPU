@@ -5,9 +5,10 @@ repository. Read [GPU_CONTROL.md](GPU_CONTROL.md) for the CPU-facing bus,
 registers, binary commands, data structures and generic host-code examples.
 
 The current RTL and the repository programming image use
-**`N20K-SYS-0.3`**, a provisional wire ABI. Repository images up to
-`39fc7dd6` used version 0.2. See the control guide for packet and record
-versions and the required host migration.
+**`N20K-SYS-0.4`**, a provisional wire ABI (compact draw records and uploads
+during a pass, 2026-12-24). See the control guide for the packet and record
+formats. Images before it used 0.3, and up to `39fc7dd6` 0.2; none of those
+formats is decoded any more.
 
 **Current status:** rendering and CPU control execute functional RTL under
 Verilator, with an independent software reference renderer (SRR) checking the
@@ -22,9 +23,9 @@ The board sources build a **58.5 MHz GPU core/SDRAM clock** (from its own PLL
 since 2026-12-04; 50.4 MHz before) with **25.2 MHz
 pixels** and 126 MHz DDR serialization. The first 58.5 MHz image failed on
 the board (every SDRAM read one word late; section 12). The corrected
-58.5 MHz image `9d7f2714…167c47` was written to the board on 2026-12-06,
-and the user reported that it works correctly with the RP2350; the 50.4 MHz
-image `2bb16f28…aee57f` is the fallback. The GPU's rendered output drives HDMI;
+58.5 MHz image `9d7f2714…167c47` (protocol 0.3) was written to the board on
+2026-12-06, and the user reported that it works correctly with the RP2350; the
+board still runs it. The GPU's rendered output drives HDMI;
 the user reported the terminal running on an earlier image. The previous
 image added the SKIP load flag to the pipelined SDRAM controller, word-wide
 display FIFO and tile clearing during stores; the user reported
@@ -34,37 +35,31 @@ image after it added **GPU triangle setup** for kind-4 vertex triangles
 overlapped tile stores (section 9); the user measured it with
 `demo_3d_engine9` (section 13). The image after that added **row exit**
 (section 6), **overlapped PRESENT** (section 10) and five timing fixes
-(section 12). The repository programming image is now the board's working
-58.5 MHz image `9d7f2714…167c47`, built from the current sources (section 12).
-It is built with Gowin EDA V1.9.8.11, which reached a faster clock than the
-signed V1.9.11.03 on these sources; `AGENTS.md` records that choice and the
-gate this flow cannot meet. Its build verifies every package pin and meets
-every required clock, with the core at 58.749 MHz Fmax against 58.5 MHz. It
-places **19,620/20,736 logic (Gowin count, 95%)**, **9,331 registers**,
-**42/46 BSRAM**, 63% DSP and both PLLs. Little logic is left for new
-features. The build's host-pad timing constraints are committed in
+(section 12). The repository programming image is now `dc428694…ef5d35`,
+built from the current sources with compact records and uploads during a pass
+(section 12). **It has not run on a board.** It is built with Gowin EDA
+V1.9.8.11; `AGENTS.md` records that choice and the gate this flow cannot meet.
+Its build verifies every package pin and meets every required clock, with the
+core at 69.057 MHz Fmax against 58.5 MHz. It places **16,482/20,736 logic
+(Gowin count, 80%)**, **8,250 registers**, **40/46 BSRAM**, 61% DSP and both
+PLLs; the image before it took 19,620 (95%). The build's host-pad timing constraints are committed in
 `scripts/build-tang20k.py`.
 
 The current RTL transfers two RGB565 pixels per accepted SDRAM word and
 clears two tile pixels per core clock (section 5). Aligned rectangle
 samples also use those paired attachment ports during rasterization
 (section 6). Texture refills write two RGB565 texels per accepted SDRAM
-word (section 8). Prepared-triangle offsets advance by up to four pixels
-per core clock while preserving exact plane values (section 6). Triangle
-edge initialization takes nine clocks instead of 24, and kind-4 depth setup
-uses one exact radix-four divider for both gradients (section 6). The
-repository programming image and its reports are built from this RTL.
-Sections 12 and 13 give the current build evidence at the 58.5 MHz
-operating clock and performance evidence measured at the earlier 50.4 MHz.
+word (section 8). One record setup unit derives every edge, window and plane
+value from compact records (section 6), and marked uploads run while a pass
+draws (section 9).
 
 Version 0.2 replaces raw heap uploads with one lossless encoded upload engine.
 It shares the existing packet-word register, counters, 64-byte staging RAM and
 SDRAM-write backend; its only additional decoder storage is an eight-bit group
 descriptor. All resource types use this engine, with literal words inside the
 same encoding. There is no legacy 0.1 packet path or uncompressed fallback.
-Version 0.3 keeps the same upload encoding. Decoded rectangle and sprite
-records occupy 80 bytes and line records occupy 88 bytes. Prepared triangles
-use 320 bytes and vertex triangles use 64 bytes.
+Version 0.4 keeps the same upload encoding. A draw record is 12 to 100 bytes
+([format](GPU_CONTROL.md#6-draw-records)); 0.3 used 64 to 320.
 The [earlier standalone decoder experiment](../docs/hardware/upload-codec.md)
 was a different probe with additional measurement registers; its failed
 co-residency result is historical, not an integrated fit measurement. The
@@ -254,9 +249,9 @@ in A4; the `RP2350B` package name alone does not identify the stepping.
 
 | RP2350 / CPU side | FPGA / GPU side |
 | --- | --- |
-| Transform objects and vertices; supply lighting as constant or vertex RGB | Evaluate prepared edge and attribute equations |
-| Clip and project geometry; snap coordinates and normalize winding | Test triangle coverage at pixel centers |
-| Prepare fixed-point edge/depth/color/UV equations | Perform perspective-correct texture coordinate reconstruction |
+| Transform objects and vertices; supply lighting as constant or vertex RGB | Derive winding, culling, edges, bounds and depth/color gradients from corners |
+| Clip and project geometry; snap coordinates to Q4 | Test triangle coverage at pixel centers |
+| Prepare the q/U/V planes (and the depth plane) of textured triangles | Perform perspective-correct texture coordinate reconstruction |
 | Allocate textures, records and bin lists in GPU memory | Sample the texture cache and fetch misses from SDRAM |
 | Bin primitives into ordered 32×32 tile lists | Apply shading, color key, scissor and depth operations |
 | Serialize uploads and commands; handle replies/recovery | Load/clear, render and store tile attachments |
@@ -265,15 +260,11 @@ in A4; the `RP2350B` package name alone does not identify the stepping.
 Vertex transformation, clipping, projection and lighting are **CPU work in
 this version**. For example, Gouraud mode interpolates RGB values supplied by
 the CPU; the FPGA does not transform normals or calculate a lighting model.
-Triangle setup is CPU work for kinds 0..3. For a flat **kind-4 vertex
-triangle** the GPU computes it instead: winding, back-face culling, edges,
-bounds, depth plane and per-tile rejection (section 6). This record is 64 bytes
-instead of 320, and it needs no exact CPU tile test.
-The MC10 Minecraft port's textured world triangles deliberately use a binary32
-setup instead of the exact rational equations. Its frames are therefore not
-bit-identical to the reference oracle. The
-[control guide](GPU_CONTROL.md#preparing-triangle-records) states its
-measured error bounds.
+Triangle setup is split. The GPU computes everything that follows from the
+corners: winding, back-face culling, edges, bounds, the per-tile window and
+rejection, and the gradients of corner depths and colors (section 6). The CPU
+supplies the perspective planes of textured triangles, because they need the
+corners' W.
 
 The C++ host/setup implementation is a reference implementation for preparing
 valid commands. The RP2350 PIO driver and **40×30 monochrome terminal** are
@@ -420,16 +411,17 @@ in the control guide explain command encoding, not a completed Pico SDK driver.
 
 ```mermaid
 flowchart LR
-    CPU["CPU: transform, clip, setup, ordered tile bins"] --> HOST["CPU: heap allocation, upload encoding and packets"]
+    CPU["CPU: transform, clip, texture planes, ordered tile bins"] --> HOST["CPU: heap allocation, upload encoding and packets"]
     HOST --> PADS["Physical 8-bit data bus + controls / address latch"]
     PADS --> LINK["8-bit host link / asynchronous native FIFOs"]
     LINK --> PARSER["Packet decoder / bounded command queue"]
     PARSER --> EXEC["Command executor / shared upload decoding"]
     EXEC --> UP["64-byte upload staging"]
     UP --> MEM["Shared SDRAM service"]
-    EXEC --> FETCH["Fetch pass, bins, references and primitive records"]
+    EXEC --> FETCH["Pass controller: bins, references and draw records"]
     FETCH <--> MEM
-    FETCH --> TILE["Tile clear/load and rasterizer"]
+    FETCH --> SETUP["Record setup: window, edges, planes"]
+    SETUP --> TILE["Tile clear/load and rasterizer"]
     TILE <--> LOCAL["Native color + D24 tile RAM"]
     TILE --> FRAG["Depth, perspective UV, shading and ordered commit"]
     FRAG <--> TEX["Texture cache"]
@@ -484,7 +476,8 @@ The heap holds textures, primitive records, ordered reference lists, the tile
 table and pass descriptors. The CPU owns allocation, non-overlap and lifetime.
 The GPU validates supported address ranges, alignment and extents; it does not
 maintain a general-purpose allocator or allocation registry. Resources used by
-an executing pass must remain immutable until that work completes.
+an executing pass must remain immutable until that work completes. Uploads
+marked as unrelated to the running pass may write elsewhere meanwhile.
 
 Keep reusable texture, font, sprite and image data resident in the SDRAM heap.
 The host tracks these addresses across frame boundaries and allocates
@@ -514,8 +507,7 @@ that can contain its coverage. The NARM draw SDK bins conservatively: each
 record by its bounding box, except triangles spanning several tiles, which it
 keeps only in the tiles where every edge, at the tile window's pixel centre
 where that edge is largest, is not negative. That is the GPU's own tile test
-for kind-4 triangles (section 6); for prepared kind-0 triangles it uses the
-record's edge words. Rasterization applies the exact coverage/scissor test
+(section 6). Rasterization applies the exact coverage/scissor test
 within those bins.
 
 A pass identifies physical color target 0 or 1, independent color/depth
@@ -550,15 +542,11 @@ For each tile the current executor fetches the tile entry, then:
      words. Lists of one or two references use one word per request through
      the same sequencer. Each burst's first reference goes directly to the
      executor. The shared native COPY row RAM holds the remaining references
-     for sequential consumption. Each active pointer is validated before
-     fetching its record's first 16-word burst. A kind-4 vertex triangle is
-     set up for this tile from those words (section 6).
-     The setup can reject a tile without starting the renderer. A prepared
-     triangle fetches four more full bursts. Rectangles and sprites follow
-     with four words and lines with six. The registered kind selects the
-     heap bound and remaining burst length before issuing the transfer.
-     A 2D primitive uses its constant depth and skips plane setup. Retained
-     triangle coefficients and edges are irrelevant to a following 2D draw.
+     for sequential consumption. Each reference carries its record's length;
+     it is validated before fetching exactly that many words, in one burst or
+     two. The record setup unit checks the record and sets it up for this tile
+     (section 6). It can reject the tile without starting the renderer. A
+     two-triangle record runs setup and drawing twice from one fetch.
   3. Runs the primitive in the tile and drains its fragment work before
      changing draw state.
   4. Streams each tile row back to SDRAM in one 16-word color request and,
@@ -594,31 +582,52 @@ boundaries or stalls.
 
 ## 6. Rasterization, interpolation and perspective
 
-Screen X increases right and Y increases down. Triangle vertices are snapped
-to Q4 subpixel positions; samples lie at pixel centers. The CPU normalizes
-submitted triangles to positive area. A top-left edge rule gives shared-edge
-ownership without cracks or double coverage.
+Screen X increases right and Y increases down. Points are snapped to Q4
+subpixel positions; samples lie at pixel centers. Either winding is accepted.
+A top-left edge rule gives shared-edge ownership without cracks or double
+coverage.
 
-The CPU supplies signed 64-bit `{seed, step_x, step_y}` planes. The renderer
-initializes them at each tile's clipped sample start and advances them through
-clocked additions. They retain the primitive's original anchor; there is no
-independent rounding of a new plane for every tile. For a prepared triangle,
-the offset walk advances first in Y, then in X. If every enabled slope on
-an axis fits signed 33 bits, it takes four steps per clock while at least
-four remain. The remainder and axes with wider slopes use single steps.
-The coefficient loader checks the high word to select the batch size.
-Shifting an eligible slope left by two fits signed 35 bits, so only the
-low 35 adder input bits select between the ordinary and shifted slope.
-All updates use the existing signed 64-bit accumulator and overflow
-check. Starting from an in-range value, equal signed steps are monotone.
-An in-range exact endpoint proves the skipped intermediate additions
-also fit. A failure on one axis stops setup before rasterization. The
-controller prefetches the next coefficient at each axis boundary.
+### Record setup
 
-Triangle edges are evaluated at the start by multiplication. A triangle
-with no enabled plane (flat color, no depth or texture) skips the offset
-walk. Kind-4 setup supplies an already offset seed. Rectangles, sprites
-and lines use constant depth and skip the walk.
+[`nano_record_setup.sv`](../rtl/gpu/nano_record_setup.sv) reads a record as it
+streams from SDRAM. Header, texture and state fields become live wires for the
+renderer, the points enter a four-entry ring, and depth, color and plane words
+wait in one native RAM. For the current tile it then works out:
+
+1. **Window.** The pixel-center box of the points, intersected with the tile
+   and the optional scissor. An empty window ends the reference.
+2. **Winding.** Two products give the signed area. Zero area, or a negative
+   area with the cull bit, ends the triangle. A negative winding exchanges
+   the operands of the edge differences, so edges always count inside as
+   positive.
+3. **Edges and tile test.** Per edge, two products give its value at the
+   window's first pixel, and up to two more its largest value in the window.
+   If any is negative, no pixel can be covered and the triangle ends.
+4. **Planes.** For each enabled plane it writes the value at the first pixel,
+   the X step, the Y step and four X steps. Texture planes and textured depth
+   come as scaled words. Corner depths and colors get their gradients here:
+   `|N|*4096/|area|`, rounded to nearest and saturated at `2^42-1`, from one
+   radix-four divider that skips four steps when the first eight quotient
+   bits are zero.
+
+A plane's value at a pixel is measured from the strip's third corner, so it
+does not depend on the tile that computes it and both triangles of a strip
+share it. For the second triangle the same program runs again on corners 1 to
+3. One signed 44×16 multiplier, one 58-bit accumulator and the divider do all
+arithmetic, and results go straight into the idle renderer. Setup takes 77
+clocks per reference on average and at most 280 in the 6,000-record block
+test. [`derive_triangle()`](../reference/src/setup.cpp) is the arithmetic
+contract. A malformed record faults the pass with code 6 before it draws.
+
+This unit replaces the 0.3 kind-4 setup unit, the renderer's own edge
+multiplier, its offset walk and the prepared-record decoder.
+
+### Rasterizer
+
+The renderer loads the edge and plane values for the window's first pixel and
+steps them with additions.
+
+Rectangles, sprites and lines use constant depth and no planes.
 
 The rectangle walker issues two samples on one clock when its current X
 is even and the next pixel is inside the same clipped row. Odd initial
@@ -631,17 +640,6 @@ primitive. Clip boundaries, row transitions, reset and fault suppression
 follow the same rules for single samples and pairs. This uses the existing
 four attachment RAMs of the set.
 
-Edge initialization uses one signed 18-by-18 multiplier with its existing
-three registered stages. It accepts the six `A*X` and `B*Y` products for
-the three edges on consecutive clocks, while the earlier results drain.
-The controller combines each pair with that edge's `C`, using the existing
-signed 38-bit sum and signed 32-bit overflow rejection before rasterization.
-This takes nine clocks rather than the previous six serial four-clock
-operations. It changes neither coverage nor record validation, and adds no
-multiplier or RAM. The same path handles prepared triangles and the prepared
-words generated from kind-4 records. The separate kind-4 setup unit computes
-depth gradients before emitting those words.
-
 | Quantity | Stored plane scale |
 | --- | --- |
 | Depth in D24 code units | 16 fractional bits |
@@ -649,41 +647,29 @@ depth gradients before emitting those words.
 | Normalized reciprocal W, `q` | 37 fractional bits |
 | Perspective attributes `U=u*q`, `V=v*q` | 27 fractional bits |
 
-Each plane's seed, X step and Y step are stored in a pair of native
-**512×32 SDPB banks**, for **14 coefficient banks**. Header and edge fields
-remain directly retained registers. Each pair uses addresses 0/1/2 for
-seed/X-step/Y-step and supplies one 64-bit coefficient per plane per clock.
-Registered coefficient reads anticipate
-the next accepted raster step, including row changes and backpressure, rather
-than inserting a read bubble between pixels. The seed capture adds one setup
-clock for a nonempty primitive/tile invocation; it does not change the sustained
-fragment cadence.
+**Plane registers keep only the bits a covered pixel can need:** 42 for
+depth, 28 per color, 40 for `q` and 45 for `U` and `V`. A covered pixel lies
+inside the triangle, so its value lies between the corner values and is exact.
+Outside the triangle the stepping may wrap without a fault. A plane that does
+not match its corners gives wrong values, or a texture fault from the
+reconstruction range checks.
 
-Draw setup is split across retained viewport, scissor and tile intersections,
-followed by counter/source preparation. Reusing the interval registers adds
-three setup clocks per valid invocation compared with the area baseline,
-including valid empty windows. Structural and full-width sprite-span checks
-complete before texture configuration or attachment access. A structural fault
-can appear two setup edges later; completion and fault polling remain the CPU
-contract. The registered empty-window flag still permits a present texture
-descriptor to be configured and validated even when there are no pixels.
+Each plane's four words (first value, X step, Y step, four X steps) sit in
+native **512×32 SDPB banks**: one bank per color plane and two for each wider
+plane, **11 banks** in all. Registered reads anticipate the next accepted
+raster step, including row changes and backpressure, instead of inserting a
+read bubble between pixels.
 
-One shared signed 64-bit adder per plane handles offset, horizontal and row
-steps. Each edge uses a shared signed 28-bit adder for its upper bits.
-Pixel steps add multiples of 16 to the signed 32-bit edge value, so the low
-four bits carry through unchanged. The overflow checks use those same
-sums. Quantization still implements exact round-to-nearest, ties-to-even
-and saturation while avoiding arithmetic on bits that cannot affect the
-bounded result. Full-width command and address
-validation precedes narrower retained positions and transfer counters; storage
-reduction does not authorize truncating invalid inputs into valid ones.
+One shared adder per plane handles first-value loading, horizontal and row
+steps. Each edge uses a 26-bit adder for its upper bits: pixel steps add
+multiples of 16, so the low four bits carry through unchanged. Quantization
+implements exact round-to-nearest, ties-to-even and saturation.
 
-Validated non-line tile spans contain 1–32 candidates per axis. Five-bit
-remaining-column/row counters retain the number after the current candidate,
-in `0..31`, and supply row-end and penultimate-sample lookahead directly.
-They advance only with the rasterizer and hold on stalls; the line walker
-retains its separate Bresenham behavior. Full raw bounds validation and
-viewport intersection still precede these bounded counters.
+Tile windows contain 1–32 candidates per axis. Five-bit
+remaining-column/row counters hold the number after the current candidate and
+supply row-end and penultimate-sample lookahead directly. They advance only
+with the rasterizer and hold on stalls; the line walker keeps its separate
+Bresenham behavior.
 
 **Row exit (2026-11-12).** An edge whose X step is zero or negative never
 improves to the right. Once the current sample fails such an edge, every
@@ -694,107 +680,22 @@ ordinary row step from the saved row start. The earlier row-exit benchmark
 removed about half of the samples walked outside triangles (section 13).
 The exiting sample still takes a speculative X step so the plane and edge
 register enables can stay independent of coverage. The row step replaces
-those values, and the discarded X sum's overflow flag is ignored.
+those values.
 
 **Uncovered-sample stepping.** A triangle can advance over five uncovered
-samples in two clocks when there are at least five candidates after the
-current one in the same clipped row. The first clock takes its ordinary X
-step. The second, `RASTER_SKIP4`, takes four X steps together, leaving the
-following candidate for the ordinary coverage test. At the fifth sample
-one rising edge must still fail and every non-rising edge must pass.
-Monotonicity proves the batch is entirely uncovered and preserves every
-existing row-exit decision. The renderer enters the batch only with its
-pending pixel and textured fragments drained and with every enabled X
-slope in signed 33-bit range. Prepared triangles and triangles from GPU
-vertex setup use the same rule. The batch reuses the offset adder's
-shifted plane operands and prefetches the Y coefficient if it lands on
-the final candidate of a row. Scalar steps, paired rectangle steps,
-uncovered batches and row exits share the same coordinate and attachment
-advance.
-
-Existing edge setup also captures each X threshold `-A`. At four pixels
-ahead the edge equation is `E + 64*A`. Comparing the signed quotient
-`floor(E/64)` with the threshold identifies the sign. At equality the
-remaining six bits and the top-left tie flag decide coverage exactly.
-The batch updates the full edge and plane values. It issues no fragment,
-depth read or attachment write for the five uncovered samples.
-
-Each plane and edge adder has a sticky overflow flag. The renderer checks
-only consumed additions. An exact endpoint within range proves that
-every intermediate same-axis addition fits, even when an uncovered
-sample still requires those additions. A row exit retains its original
-discarded X step behavior. The public fault asserts on the edge that
-detects overflow, lowers busy and suppresses later attachment writes and
-fragment acceptance. A batched offset can fault before rasterization.
-An uncovered batch can fault after earlier fragments have retired and
-before any subsequent sample is accepted. The controller enters its
-failed state on the following edge.
+samples in two clocks when at least five candidates remain after the current
+one in the row. The first clock takes its ordinary X step. The second,
+`RASTER_SKIP4`, adds the stored four-step words and leaves the following
+candidate for the ordinary coverage test. The renderer takes the batch when
+one rising edge is still negative four samples ahead (`E + 64*A`): a rising
+edge that fails there failed at every sample between, so none of the five is
+covered. Row exit takes precedence. The batch issues no fragment, depth read
+or attachment write and works while earlier fragments are still in flight.
 
 The current setup domain limits a triangle's W ratio to 64 and vertex UVs to
 `[-1024,1024]` texels. Out-of-domain geometry needs CPU refinement or rejection.
-Range checks precede narrowing; overflow is not permitted to wrap silently.
 
-### GPU triangle setup (kind 4)
-
-[`nano_triangle_setup.sv`](../rtl/gpu/nano_triangle_setup.sv) sets up flat
-vertex triangles. It captures the record's first 16 words as they stream from
-SDRAM: three Q4 vertices, three D24×256 depths, the drawing bounds, flags and
-color. For each tile reference it then writes the renderer's ordinary kind-0
-command words, so the tile renderer is unchanged:
-
-1. **Window.** The record's bounds are intersected with the tile. An empty
-   window ends the reference. The bounds act as a scissor; the CPU normally
-   supplies the pixel-center triangle bounds it already computed for binning,
-   so the GPU needs no min/max tree.
-2. **Orientation.** Four products evaluate edge 0 at vertex 2, which is the
-   signed area. Zero area, or a negative area with the record's cull bit, ends
-   the reference. Otherwise a negative area negates every edge. That is the
-   edge set of the triangle with vertices 1 and 2 exchanged, with inclusive
-   bits derived from the negated signs, so no vertex is moved.
-3. **Edges and tile test.** Per edge, two products give `C = -(A*Xe + B*Ye)`,
-   written straight to the renderer. Two more evaluate the edge at the window
-   corner where it is largest. If any is negative, no pixel center can be
-   covered and the reference ends. Six more products (`A*1`, `B*1`) write the
-   edges' A and B words.
-4. **Depth numerators.** Since `A0+A1+A2 = 0`, `Nx = Z0*A1 + Z1*A2 + Z2*A0` and
-   `Ny = Z0*B1 + Z1*B2 + Z2*B0` need only three products each and no depth
-   subtractors. The divider takes `|Nx|`; `|Ny|` waits in a register.
-5. **Gradients.** One radix-four restoring divider runs for each axis in
-   turn. Each two-bit step brings down two dividend bits, then subtracts
-   the greatest of `0`, `|area|`, `2*|area|` and `3*|area|` that fits.
-   The full path checks saturation, emits 21 pairs and one final rounding
-   bit, then rounds and clamps the result. When the high 26 bits of the
-   numerator magnitude are strictly below `|area|`, the first eight
-   quotient bits are zero. The divider starts from the exact remainder and
-   unused dividend bits after that prefix, bypassing four two-bit steps
-   and the initial check. Equality uses the full path. Each result is
-   `|N|*4096/|area|`, rounded half away from zero and saturated at `2^42-1`.
-   Its sign is that of `N*area`. Between the two divisions, the X gradient
-   words and the seed's X term are formed. Meanwhile the header, window,
-   scissor and inclusive words stream to the idle renderer. The bounds equal
-   the window, so the renderer's offset walk is zero.
-6. **Seed.** The Y term, rounding constant and `Z0*256` complete the depth at
-   the window corner, `Z0*256 + floor((SX*Gx + SY*Gy + 8)/16)`. The seed and
-   Y gradient then fill their words.
-
-One signed 44×16 multiplier (two-clock latency), one 64-bit accumulator and
-one divider compute every product, sum, magnitude, rounding and sign.
-Constants and stored values reach the accumulator as products (`q*1`,
-`G*±1`, `Z0*256`, `1*8`). The multiplier's first operand is therefore one of
-only four sources (coordinate, depth, quotient or 1), and its second operand
-is an edge coefficient, a sample offset or a constant. Each issued step
-carries its accumulator operation down the multiplier pipeline, and a
-follow-up action reads the settled result. A depth-free triangle skips steps
-4–6. Vertex records replace four of the five record bursts and the offset
-walk. Vertex positions use 14/13-bit fields, so X up to 16383 and
-Y up to 8191 form a right/bottom guard band; every edge and plane value stays
-in range. An earlier draft with two parallel dividers and a wide operand
-multiplexer needed 98% of the device's logic and could not be routed; the
-board build is the authority for this one's fit. [`vertex_triangle_setup()`](../reference/src/setup.cpp)
-is the arithmetic contract. A pixel's depth is the same whichever tile
-computes it, because neighboring seeds differ by whole-pixel steps. The C++
-decoder expands a kind-4 record into the ordinary triangle the oracle renders.
-Malformed fields fault the pass with code 6.
+### Perspective texture coordinates
 
 For textured triangles the FPGA reconstructs `u=U/q` and `v=V/q`. Depth stays
 screen-affine and is not divided by q. The selected shared-reciprocal pipeline
@@ -857,7 +758,7 @@ the input contract; this overview does not relax them.
 | Triangle | Flat, Gouraud, texture replacement, texture×flat RGB, texture×Gouraud RGB | Textured modes | Supported |
 | Rectangle/pixel | Flat RGB | Unsupported | Constant D24 and scissor supported |
 | Line | Flat RGB | Unsupported | Constant D24 and scissor supported |
-| Sprite | Raw 1:1 texture replacement | Optional | Constant D24 and scissor supported |
+| Sprite | 1:1 texture replacement or texture×flat RGB | Optional | Constant D24 and scissor supported |
 | Color copy | Raw RGB565 copy | Unsupported | Leaves depth unchanged; the host clips (an unclipped nonempty copy faults) |
 
 For draws, color-write, depth-test and depth-write enables are independent.
@@ -883,21 +784,17 @@ needed and redrawing the affected back buffer. Its texture may remain resident.
 A sprite/cursor overlay composed during scanout is a possible future feature,
 not an implemented capability.
 
-Scaled, rotated, flipped or tinted images need no sprite hardware. A textured
-triangle maps any texel coordinates, so two of them draw such a sprite, with
+Scaled, rotated or flipped images need no sprite hardware. A textured
+two-triangle record maps any texel coordinates and draws such a sprite, with
 color key and depth. The MPC-2350 NARM draw SDK does this in
 `gpu_draw_sprite_ex()` (2026-11-15; [control guide](GPU_CONTROL.md#narm-gpu-interface)).
-The cost is two prepared triangle records instead of one sprite record, with
-nearest-texel sampling.
-Each tile walks the triangles' bounding boxes, so the corners of a rotated
-quad are walked as well. With the board's logic 96% used (section 12),
-there is little room for dedicated rotation hardware.
+Each tile walks the triangles' windows, so the corners of a rotated quad are
+walked as well.
 
 Supported states are composable within those limits; the full cross-product
-has not been exhaustively verified. One known validation gap remains: the CPU
-encoder rejects keying on an untextured Flat/Gouraud triangle, but a directly
-submitted raw RTL record can have that invalid key flag ignored. It is not a
-supported draw configuration.
+has not been exhaustively verified. A record's layout cannot express a color
+key without a texture, and the record setup unit rejects the other
+unsupported combinations with code 6.
 
 ## 8. Texture and fragment pipelines
 
@@ -957,8 +854,7 @@ initiation interval one.
 
 The tile instance retains signed 16-bit texel coordinates within its validated
 domain; the generic fragment module defaults to signed 32-bit coordinates.
-Prepared command fields and numeric validation retain their existing widths
-and rules. The private UV arithmetic has 19 enabled-edge latency.
+The private UV arithmetic has 19 enabled-edge latency.
 
 Controlled warm tests accept and retire 1,024 consecutive fragments at one per
 core clock. This establishes the resident-tile pipeline cadence. It does not
@@ -1090,7 +986,18 @@ are checked before the final chunk is submitted. Earlier chunks may already
 have reached SDRAM when malformed input faults; recovery requires reuploading
 the affected resource. No second upload engine or additional BSRAM is present.
 
-Foreground uploads, passes and copies execute in host command order.
+Foreground commands start in host order. **The pass has its own controller**
+(since 2026-12-24): the executor reads a `SUBMIT_PASS` descriptor, hands the
+tiles over and retires the command. While the pass runs the executor accepts
+only a `WRITE_HEAP` that carries the during-pass mark and one `PRESENT` of the
+pass's target; every other command, and the swap, waits for the pass to end.
+Uploads use SDRAM client 1 and the pass clients 2 to 4, so the service
+interleaves their bursts. `completed_sequence` publishes the last retired
+command only while no pass runs. A fault or abort stops both controllers.
+Uploads therefore cost little frame time: in simulation MC10 falls from 31.3
+to 29.2 ms per frame, HL1 from 27.2 to 25.3 ms and DRIVE LAB from 43.0 to
+40.3 ms at 58.5 MHz.
+
 Since 2026-12-02 a separate **store engine** writes tiles back. When a tile's
 last reference is drawn, the executor hands the tile to the engine as soon as
 the engine is free, flips the attachment set and continues with the next
@@ -1151,20 +1058,19 @@ and 112 registers ([section 12](#12-native-resource-accounting-and-current-fit))
 
 Reference reads stop at the validated end of each tile list. The executor
 drains each accepted response before also using the command-fetch port for
-the referenced primitive record. Buffered pointers are validated only as
+the referenced record. Buffered pointers are validated only as
 their positions reach execution. For example, a malformed later pointer
 faults after its earlier references even if all arrived in a single burst.
 COPY and pass execution use the shared row RAM in separate command lifetimes.
 A fault or abort drains the accepted burst and discards staged references
-before the next pass. The tile table and lists keep their 0.3 layout, limits
-and lifetime rules.
+before the next pass.
 
-Primitive-record fetches have a one-word pipeline between the SDRAM read port
-and tile command-word decoding: 32 data bits, a seven-bit word index and valid.
-It accepts one word per clock within a burst. The existing record-completion
-state drains the final word before draw launch, so no extra fetch state is
-needed. Abort, fault, quiescence or renderer reset suppress/cancel a pending
-word rather than allowing it into a later draw or epoch.
+Record fetches have a one-word pipeline between the SDRAM read port and the
+record setup unit: 32 data bits, a last-word mark and valid. It accepts one
+word per clock within a burst. Setup starts from the points while later words
+still arrive, and finishes only after the last word, so no draw starts from an
+unfinished record. An abort, fault or renderer reset cancels the record; the
+next record starts from a clean unit.
 
 ## 10. Double buffering and display
 
@@ -1188,7 +1094,9 @@ the PRESENT reply. Replies therefore stay in command order, and nothing but
 uploads runs between a PRESENT and its swap. The status flags keep busy and
 sealed set until the swap. This lets a host send the next frame's uploads
 right behind the PRESENT, so they use the vertical-blank wait instead of
-following the swap. It costs a 32-bit sequence register and three flags;
+following the swap. Since 2026-12-24 a `PRESENT` of the running pass's own target is accepted while
+that pass still draws, and swaps at the first vertical blank after it ends.
+It costs a 32-bit sequence register and three flags;
 the reply engine, token register and swap logic are shared with the
 earlier blocking implementation, whose wait state is removed.
 
@@ -1277,17 +1185,15 @@ simulation and synthesis. In synthesis, the wrappers bind actual Gowin `SDPB`, `
 does not clear stored RAM words; forbidden same-address read/write collisions
 are checked in simulation.
 
-The logical core RTL declares **42 native RAM banks** as follows, leaving
-four of the device's 46 banks free. The seed ROM packing (2026-12-01) and the
-flip-flop UV delay lines (2026-12-02) freed ten banks; the second tile
-attachment set took three and the larger texture cache one. Splitting each
-set's color bank by pixel parity (2026-12-04) took two more.
-The scanout FIFO is in use.
+The logical core RTL declares **40 native RAM banks** as follows, leaving
+six of the device's 46 banks free. Compact records (2026-12-24) removed three
+plane coefficient banks and added one for record values.
 
 | Allocation | BSRAM banks |
 | --- | ---: |
 | Resident tile color/depth, two sets | 8 |
-| Seven plane seed/X-step/Y-step coefficient pairs, 512×32 mode | 14 |
+| Seven planes: first value, X step, Y step, four X steps | 11 |
+| Record value words | 1 |
 | Fragment metadata/factors/results | 3 |
 | Reciprocal seed ROM, four 16-bit images packed in two 512×32 banks | 2 |
 | Texture-cache data (two banks) and line tags | 3 |
@@ -1297,17 +1203,17 @@ The scanout FIFO is in use.
 | Diagnostic reply staging | 1 |
 | COPY row and tile-reference staging | 1 |
 | Host upload chunk staging | 1 |
-| **Total** | **42** |
+| **Total** | **40** |
 
-The selected logical modes are **41 `SDPB` and one `SDPX9B`** banks. The seed
+The selected logical modes are **39 `SDPB` and one `SDPX9B`** banks. The seed
 ROM's four 256-entry 16-bit images (`base0..2`, `gradient`) previously used
 four banks in 16-bit mode; `scripts/rtl-generate-rom.py` now packs them as
 `{base1,base0}` and `{gradient,base2}` in two 32-bit banks with the same
 contents and read latency. Additional logical buffering must reuse or reduce
-those allocations. The arithmetic selection uses **25 native 18×18 multiplier
+those allocations. The arithmetic selection uses **24 native 18×18 multiplier
 equivalents** in the renderer path: 19 for UV reconstruction, two for
-texture addresses, three for RGB modulation and one for triangle edge setup;
-kind-4 triangle setup has its own 44×16 multiplier. RAM and DSP subtotals alone do
+texture addresses and three for RGB modulation; record setup has its own
+44×16 multiplier. RAM and DSP subtotals alone do
 not establish fit; LUT/register mapping must be measured for the complete core.
 
 ### Historical logical-core probe (before board integration)
@@ -2156,15 +2062,51 @@ stays the fallback.
 
 On 2026-12-10 this image became the repository programming image
 `bitstreams/tangnano20k/nano-gpu.fs`. Its builder report is
-[`tang20k-board.json`](../docs/hardware/tang20k-board.json), with the
-[functional report](../docs/hardware/tang20k-functional.json) and the
-[programming-file check](../docs/hardware/tang20k-bitstream-check.json)
+[`tang20k-board.json`](https://github.com/apc53pro/Nano-20K-GPU/blob/b1ca259/docs/hardware/tang20k-board.json), with the
+[functional report](https://github.com/apc53pro/Nano-20K-GPU/blob/b1ca259/docs/hardware/tang20k-functional.json) and the
+[programming-file check](https://github.com/apc53pro/Nano-20K-GPU/blob/b1ca259/docs/hardware/tang20k-bitstream-check.json)
 (Apicula: device ID, frame count, 2110×3376 bitmap and frame CRCs). The same
 commit adds the 4 ns host-pad constraints to `scripts/build-tang20k.py`; the
 committed script's SHA-256 (`1c52f8b2…589d`) is the one the report records,
-so all 23 recorded build inputs match the committed sources. The annotated
+so all 23 recorded build inputs match the sources of that commit. A
+0.4 image replaced it in the repository on 2026-12-24 (next subsection). The annotated
 [58.5 MHz report](../docs/hardware/tang20k-58mhz-v1908.json) keeps its
 original note that those constraints were then uncommitted.
+
+### Compact records and uploads during a pass (2026-12-24)
+
+One record setup unit replaces the prepared-triangle path, the kind-4 setup
+and the renderer's own edge setup (section 6), and marked uploads run during a
+pass (section 9). The first routes reached 59 to 63 MHz; checking a tile
+reference's address range one clock later, from a register, raised that.
+
+| Gowin version, placement/routing | Core Fmax | Host Fmax | Pixel Fmax | Logic (placed) | Registers | BSRAM | Board gates |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| [V1.9.8.11, 1/2](../docs/hardware/tang20k-board.json) | 69.057 MHz | 29.833 MHz | 84.488 MHz | 16,482/20,736 (80%) | 8,250 | 40/46 | Pass |
+| V1.9.8.11, 2/2 | 68.977 MHz | 30.035 MHz | 78.677 MHz | 16,482/20,736 (80%) | – | 40/46 | Not selected |
+| V1.9.8.11, 2/1 | – | – | – | – | – | – | No route |
+| V1.9.11.03, 1/0 | 59.859 MHz | 25.965 MHz | 91.431 MHz | 16,077/20,736 (78%) | – | 40/46 | Not selected |
+| V1.9.11.03, 1/2 and 2/2 | 58.864 MHz | 26.000 MHz | 80.546 MHz | 16,077/20,736 (78%) | – | 40/46 | Not selected |
+| V1.9.11.03, 0/2 and 2/1 | 59.835, 55.294 MHz | 25.059, 24.227 MHz | – | – | – | – | Timing fails |
+| V1.9.11.03, 0/1 | – | – | – | – | – | – | No route |
+
+The route verified 26 package pins and passed the core, pixel and host-capture
+gates. The only violations are the same 6 reset-release paths: power-on counter
+into the two pixel reset flip-flops (−2.204 ns) and pixel reset into the four
+serializers (−0.257 ns). Under the
+user's rule the faster toolchain is kept, so `make tang20k` selects V1.9.8.11 at
+1/2; its provenance stays unverified (`AGENTS.md`). The
+SDRAM service now also keeps a write from starting while another client's read
+is still in flight, which the earlier sources did not check.
+
+The image (SHA-256 `dc428694…ef5d35`) is the repository programming image
+`bitstreams/tangnano20k/nano-gpu.fs`, with its
+[functional report](../docs/hardware/tang20k-functional.json) and
+[programming-file check](../docs/hardware/tang20k-bitstream-check.json). All 23
+build inputs its board report records match the committed sources. It has been
+simulated only: it was never flashed, and SDRAM read timing on the board has
+depended on placement before. The previous repository image and its reports are
+at commit `b1ca259`.
 
 ## 13. Simulator, reference and performance evidence
 
@@ -2849,6 +2791,24 @@ the previous tile's store has left the memory client. The 128-line cache
 alone cut the showcase by 3.9% and its texture stalls from about 626,000 to
 508,000 clocks.
 
+### Compact records and uploads during a pass (2026-12-24)
+
+Recorded frames of three applications, converted to compact records and
+replayed in the board-profile RTL simulator with their uploads at the board's
+bus rate. The pictures are equal to 0.3's, given identically rounded planes.
+
+| Scene | 0.3 records | Compact records | With uploads during the pass |
+| --- | ---: | ---: | ---: |
+| MC10, turning | 52.0 ms | 31.3 ms | 29.2 ms |
+| HL1, c1a0 | 38.9 ms | 27.2 ms | 25.3 ms |
+| DRIVE LAB, market | 54.2 ms | 43.0 ms | 40.3 ms |
+
+Record bytes per triangle fall from 320 to about 40 in MC10, from about 310
+to 47–60 in HL1, and from 64 to 19 in DRIVE LAB. The block and whole-GPU tests
+behind this RTL compare 6,000 records of setup, 203 tiles and 2,400 random
+records with the reference bit by bit, and 24 marked uploads during passes.
+These are simulator times without CPU work, not board measurements.
+
 ## 14. Build, verify and reach the board
 
 For a Windows MSYS2 UCRT64 checkout, first complete the package upgrade described
@@ -2942,9 +2902,9 @@ a measured silicon frequency limit or 30 FPS scenes.
 | --- | --- |
 | [`tang20k_top.sv`](../rtl/board/tang20k_top.sv) | Board clocks/reset, synchronized pixel-event handoff, shared host pads, SDRAM boundary and TMDS integration |
 | [`tang20k.cst`](../rtl/board/tang20k.cst), [`tang20k-sip.json`](../rtl/board/tang20k-sip.json) | External QN88 constraints and expected fixed embedded SDRAM terminals |
-| [`nano_gpu_core.sv`](../rtl/gpu/nano_gpu_core.sv) | Command execution, heap fetch, tile schedule, overlapped tile and COPY writes, overlapped presentation, recovery |
+| [`nano_gpu_core.sv`](../rtl/gpu/nano_gpu_core.sv) | Command executor, pass controller, heap fetch, uploads during a pass, overlapped tile and COPY writes, overlapped presentation, recovery |
 | [`nano_host_link.sv`](../rtl/gpu/nano_host_link.sv) | Host clock crossing, bounded native FIFOs, parser and packet leases |
-| [`nano_triangle_setup.sv`](../rtl/gpu/nano_triangle_setup.sv) | Kind-4 vertex-triangle setup per tile: orientation/culling, edges, window and tile rejection, depth gradients and seed |
+| [`nano_record_setup.sv`](../rtl/gpu/nano_record_setup.sv) | Draw-record reader and per-tile setup: validation, window, orientation/culling, edges, tile rejection, corner gradients and plane values |
 | [`nano_tile_renderer.sv`](../rtl/gpu/nano_tile_renderer.sv) | Native tile attachments, coverage with row exit and uncovered steps, interpolation and 2D walking |
 | [`nano_fragment_pipeline.sv`](../rtl/gpu/nano_fragment_pipeline.sv) | Textured contexts, ordered depth/key/shading commits |
 | [`uv_pipeline.v`](../rtl/uv_pipeline.v), [`uv_mult.v`](../rtl/uv_mult.v) | Selected exact integer-texel path, separate generic Q16 path, native delay RAMs and multipliers |
@@ -2957,7 +2917,7 @@ a measured silicon frequency limit or 30 FPS scenes.
 | [`nano_tmds.sv`](../rtl/gpu/nano_tmds.sv) | Standard TMDS encoding/serialization building block |
 | [`reference/rtl/main.cpp`](../reference/rtl/main.cpp) | CPU-side demo driver, oracle comparison and actual scanout capture |
 | [`reference/rtl/sdram_model.cpp`](../reference/rtl/sdram_model.cpp) | External SDRAM chip model |
-| [`reference/src/setup.cpp`](../reference/src/setup.cpp) | Canonical CPU geometry/plane preparation and the kind-4 GPU setup contract |
+| [`reference/src/setup.cpp`](../reference/src/setup.cpp) | Texture-plane preparation and the arithmetic contract of GPU record setup |
 | [`reference/src/hw_protocol.cpp`](../reference/src/hw_protocol.cpp) | CPU packet/record encoding and heap-building helpers |
 
 For exact CPU control, start with [GPU_CONTROL.md](GPU_CONTROL.md). Supporting

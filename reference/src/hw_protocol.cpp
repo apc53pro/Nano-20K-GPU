@@ -9,18 +9,14 @@
 namespace nano_gpu::hw {
 namespace {
 
+constexpr std::uint32_t upload_overlap_bit = 0x80000000u;
+
 void require_size(const std::vector<std::uint8_t>& bytes, std::size_t size) {
     if (bytes.size() != size) throw std::invalid_argument("incorrect packed structure size");
 }
 void require_field(const std::vector<std::uint8_t>& bytes, std::size_t offset, std::size_t size) {
     if (offset > bytes.size() || size > bytes.size() - offset)
         throw std::out_of_range("packed field exceeds byte buffer");
-}
-void require_zero(const std::vector<std::uint8_t>& bytes, std::size_t begin, std::size_t end) {
-    if (std::any_of(bytes.begin() + static_cast<std::ptrdiff_t>(begin),
-                    bytes.begin() + static_cast<std::ptrdiff_t>(end),
-                    [](std::uint8_t value) { return value != 0; }))
-        throw std::invalid_argument("nonzero reserved packed field");
 }
 bool known_opcode(Opcode opcode) {
     const auto code = static_cast<unsigned>(opcode);
@@ -31,14 +27,6 @@ void require_texture(const TextureDescriptor& texture) {
     texture_extent(texture);
     if (!power_of_two(texture.width) || !power_of_two(texture.height))
         throw std::invalid_argument("bound texture dimensions must be powers of two");
-}
-void put_bounds(std::vector<std::uint8_t>& bytes, std::size_t at, Bounds bounds) {
-    write_i32(bytes, at, bounds.x0); write_i32(bytes, at + 4, bounds.y0);
-    write_i32(bytes, at + 8, bounds.x1); write_i32(bytes, at + 12, bounds.y1);
-}
-Bounds get_bounds(const std::vector<std::uint8_t>& bytes, std::size_t at) {
-    return {read_i32(bytes, at), read_i32(bytes, at + 4),
-            read_i32(bytes, at + 8), read_i32(bytes, at + 12)};
 }
 void put_texture(std::vector<std::uint8_t>& bytes, std::size_t at, const TextureDescriptor& texture) {
     write_u32(bytes, at, texture.base); write_u32(bytes, at + 4, texture.width);
@@ -76,9 +64,10 @@ void validate_primitive(const Primitive& primitive) {
             // link any C++ device implementation.
             if (item.depth > depth_max) throw std::invalid_argument("2D constant depth exceeds D24");
             if constexpr (std::is_same_v<T, Sprite>) {
-                if ((item.state.shade != ShadeMode::Flat && item.state.shade != ShadeMode::TextureReplace) ||
+                if ((item.state.shade != ShadeMode::Flat && item.state.shade != ShadeMode::TextureReplace &&
+                     item.state.shade != ShadeMode::TextureFlatModulate) ||
                     !item.state.texture || !item.state.texture->texture_compatible())
-                    throw std::invalid_argument("sprite requires raw replacement and a compatible texture");
+                    throw std::invalid_argument("sprite requires a flat tint or none and a compatible texture");
                 if (item.source_x < 0 || item.source_y < 0)
                     throw std::invalid_argument("negative sprite source origin");
                 const auto width = static_cast<std::int64_t>(item.bounds.x1) - item.bounds.x0;
@@ -204,13 +193,13 @@ std::vector<std::uint8_t> encode_packet(Opcode opcode, std::uint32_t sequence,
 }
 
 std::vector<std::uint8_t> encode_heap_upload(std::uint32_t address,
-                                          const std::vector<std::uint8_t>& bytes) {
+                                          const std::vector<std::uint8_t>& bytes, bool overlap) {
     if (bytes.empty() || bytes.size() > maximum_upload_decoded_bytes)
         throw std::invalid_argument("encoded heap upload decoded length");
     validate_heap_range(address, bytes.size(), 1);
     std::vector<std::uint8_t> payload(8, 0);
     write_u32(payload, 0, address);
-    write_u32(payload, 4, static_cast<std::uint32_t>(bytes.size()));
+    write_u32(payload, 4, static_cast<std::uint32_t>(bytes.size()) | (overlap ? upload_overlap_bit : 0u));
     for (std::size_t group = 0; group < bytes.size(); group += 16) {
         const auto descriptor = payload.size();
         payload.push_back(0);
@@ -238,7 +227,8 @@ HeapUpload decode_heap_upload(const std::vector<std::uint8_t>& payload) {
         throw std::invalid_argument("encoded heap upload payload length");
     HeapUpload result;
     result.address = read_u32(payload, 0);
-    const auto length = read_u32(payload, 4);
+    result.overlap = (read_u32(payload, 4) & upload_overlap_bit) != 0;
+    const auto length = read_u32(payload, 4) & ~upload_overlap_bit;
     if (length == 0 || length > maximum_upload_decoded_bytes)
         throw std::invalid_argument("encoded heap upload decoded length");
     validate_heap_range(result.address, length, 1);
@@ -270,218 +260,348 @@ HeapUpload decode_heap_upload(const std::vector<std::uint8_t>& payload) {
     return result;
 }
 
-std::size_t record_bytes(const Primitive& primitive) {
-    const auto* triangle = std::get_if<Triangle>(&primitive);
-    return triangle && triangle->source ? vertex_triangle_record_bytes :
-        record_bytes_for_kind(static_cast<std::uint32_t>(primitive.index()));
+std::uint32_t encode_reference(std::uint32_t address, std::size_t bytes) {
+    if (bytes % 4 != 0 || bytes < 4 * minimum_record_words || bytes > maximum_record_bytes)
+        throw std::invalid_argument("record length outside a tile reference");
+    validate_heap_range(address, bytes);
+    return address | (static_cast<std::uint32_t>(bytes / 4) << 24);
 }
-
-std::size_t record_bytes_for_kind(std::uint32_t first_word) {
-    switch(first_word & 0xffu) {
-    case 0: return primitive_record_bytes;
-    case 1: return rectangle_record_bytes;
-    case 2: return line_record_bytes;
-    case 3: return sprite_record_bytes;
-    case 4: return vertex_triangle_record_bytes;
-    // An unrecognized first word still has a bounded speculative extent;
-    // the typed decoder rejects it only when that record reaches execution.
-    default: return primitive_record_bytes;
-    }
-}
-
-std::vector<std::uint8_t> encode_vertex_triangle(const VertexSource& source, const RenderState& state) {
-    validate_state_fields(state);
-    (void)vertex_triangle_setup(source, state); // Validates fields and the resulting setup.
-    std::vector<std::uint8_t> result(vertex_triangle_record_bytes, 0);
-    const auto flags = (state.color_write ? 1u : 0u) | (state.depth_test ? 2u : 0u) |
-                       (state.depth_write ? 4u : 0u);
-    write_u32(result, 0, 4u | (primitive_record_version << 8) | (flags << 16) | (source.cull_negative ? 1u << 20 : 0u));
-    write_u32(result, 4, static_cast<std::uint32_t>(state.depth_func) << 8);
-    write_u32(result, 8, state.color.r | (static_cast<std::uint32_t>(state.color.g) << 8) |
-                           (static_cast<std::uint32_t>(state.color.b) << 16));
-    for (unsigned i = 0; i < 3; ++i) {
-        write_u32(result, 12 + 4 * i, static_cast<std::uint32_t>(source.points[i].x) |
-                                      (static_cast<std::uint32_t>(source.points[i].y) << 16));
-        write_u32(result, 24 + 4 * i, source.depth[i]);
-    }
-    write_u32(result, 36, static_cast<std::uint32_t>(source.bounds.x0) |
-                          (static_cast<std::uint32_t>(source.bounds.x1) << 16));
-    write_u32(result, 40, static_cast<std::uint32_t>(source.bounds.y0) |
-                          (static_cast<std::uint32_t>(source.bounds.y1) << 16));
-    return result;
-}
-
-std::vector<std::uint8_t> encode_primitive(const Primitive& primitive,
-                                         std::optional<TextureDescriptor> texture) {
-    validate_primitive(primitive);
-    if (const auto* triangle = std::get_if<Triangle>(&primitive); triangle && triangle->source) {
-        if (texture) throw std::invalid_argument("vertex triangle cannot carry a texture");
-        return encode_vertex_triangle(*triangle->source, triangle->state);
-    }
-    if (needs_texture(primitive) && !texture)
-        throw std::invalid_argument("packed textured primitive needs a GPU texture descriptor");
-    if (texture) require_texture(*texture);
-    std::vector<std::uint8_t> result(record_bytes(primitive), 0);
-    std::visit([&](const auto& item) {
-        using T = std::decay_t<decltype(item)>;
-        const auto& state = item.state;
-        const auto flags = (state.color_write ? 1u : 0u) | (state.depth_test ? 2u : 0u) |
-                           (state.depth_write ? 4u : 0u) | (state.color_key ? 8u : 0u);
-        write_u32(result, 0, static_cast<std::uint32_t>(primitive.index()) | (primitive_record_version << 8) | (flags << 16));
-        write_u32(result, 4, static_cast<std::uint32_t>(state.shade) |
-            (static_cast<std::uint32_t>(state.depth_func) << 8) |
-            (state.address_u == AddressMode::Repeat ? 1u << 16 : 0u) |
-            (state.address_v == AddressMode::Repeat ? 1u << 17 : 0u) |
-            (texture ? 1u << 18 : 0u));
-        write_u32(result, 8, state.color.r | (static_cast<std::uint32_t>(state.color.g) << 8) |
-                               (static_cast<std::uint32_t>(state.color.b) << 16));
-        write_u32(result, 12, state.color_key.value_or(0));
-        put_bounds(result, 16, state.scissor);
-        if (texture) {
-            if (state.texture && (texture->width != static_cast<unsigned>(state.texture->width()) ||
-                texture->height != static_cast<unsigned>(state.texture->height()) ||
-                texture->pitch_bytes != static_cast<unsigned>(state.texture->pitch_bytes())))
-                throw std::invalid_argument("packed texture descriptor differs from bound image");
-            put_texture(result, 48, *texture);
-        }
-        if constexpr (std::is_same_v<T, Triangle>) {
-            put_bounds(result, 32, item.bounds);
-            for (unsigned i = 0; i < 3; ++i) {
-                write_i32(result, 80 + 8 * i, item.snapped[i].x);
-                write_i32(result, 84 + 8 * i, item.snapped[i].y);
-                write_i32(result, 104 + 16 * i, item.edges[i].a);
-                write_i32(result, 108 + 16 * i, item.edges[i].b);
-                write_i32(result, 112 + 16 * i, item.edges[i].c);
-                write_u32(result, 116 + 16 * i, item.edges[i].inclusive ? 1u : 0u);
-            }
-            const std::array<Plane, 7> planes{item.z, item.r, item.g, item.b, item.q, item.u, item.v};
-            for (unsigned i = 0; i < planes.size(); ++i) {
-                write_i64(result, 152 + 24 * i, planes[i].seed);
-                write_i64(result, 160 + 24 * i, planes[i].step_x);
-                write_i64(result, 168 + 24 * i, planes[i].step_y);
-            }
-        } else {
-            write_u32(result, 64, item.depth);
-            if constexpr (std::is_same_v<T, Line>) {
-                write_i32(result, 68, item.a.x); write_i32(result, 72, item.a.y);
-                write_i32(result, 80, item.b.x); write_i32(result, 84, item.b.y);
-            } else {
-                put_bounds(result, 32, item.bounds);
-                if constexpr (std::is_same_v<T, Sprite>) {
-                    write_i32(result, 68, item.source_x); write_i32(result, 72, item.source_y);
-                }
-            }
-        }
-    }, primitive);
+RecordReference decode_reference(std::uint32_t word) {
+    const RecordReference result{word & 0x7fffffu, (word >> 24) & 31u};
+    if ((word & 0xe0800000u) != 0 || result.words == 0)
+        throw std::invalid_argument("invalid record reference");
+    validate_heap_range(result.address, 4u * result.words);
     return result;
 }
 
 namespace {
-DecodedPrimitive decode_vertex_triangle(const std::vector<std::uint8_t>& bytes) {
-    require_size(bytes, vertex_triangle_record_bytes);
-    const auto kind_flags = read_u32(bytes, 0);
-    const auto modes = read_u32(bytes, 4);
-    if (((kind_flags >> 8) & 0xffu) != primitive_record_version || (kind_flags & 0xffe80000u) != 0 ||
-        (modes & ~0x300u) != 0 || ((modes >> 8) & 3u) == 3 || (read_u32(bytes, 8) & 0xff000000u) != 0)
-        throw std::invalid_argument("invalid vertex triangle fields");
-    for (unsigned i = 0; i < 3; ++i)
-        if ((read_u32(bytes, 12 + 4 * i) & 0xe000c000u) != 0)
-            throw std::invalid_argument("vertex triangle position outside 14/13-bit Q4");
-    for (unsigned offset = 36; offset <= 40; offset += 4)
-        if ((read_u32(bytes, offset) & 0xf800f800u) != 0)
-            throw std::invalid_argument("vertex triangle bounds outside 11 bits");
-    require_zero(bytes, 44, vertex_triangle_record_bytes);
-    RenderState state;
-    state.color_write = (kind_flags & (1u << 16)) != 0;
-    state.depth_test = (kind_flags & (1u << 17)) != 0;
-    state.depth_write = (kind_flags & (1u << 18)) != 0;
-    state.depth_func = static_cast<DepthFunc>((modes >> 8) & 3u);
-    const auto rgb = read_u32(bytes, 8);
-    state.color = {static_cast<std::uint8_t>(rgb), static_cast<std::uint8_t>(rgb >> 8),
-                   static_cast<std::uint8_t>(rgb >> 16)};
-    VertexSource source;
-    source.cull_negative = (kind_flags & (1u << 20)) != 0;
-    for (unsigned i = 0; i < 3; ++i) {
-        const auto position = read_u32(bytes, 12 + 4 * i);
-        source.points[i] = {static_cast<int>(position & 0xffffu), static_cast<int>(position >> 16)};
-        source.depth[i] = read_u32(bytes, 24 + 4 * i);
+
+// Which optional parts a record needs. Shared by its size and its contents.
+struct Layout {
+    unsigned kind = 0;      // Triangle, Rect, Line, Sprite.
+    unsigned points = 0;
+    bool textured = false, key_word = false, scissor = false, colors = false, depth = false;
+    unsigned words() const {
+        const bool planes = textured && kind == 0;
+        return 1 + (scissor ? 2 : 0) + (textured ? 1 : 0) + (key_word ? 1 : 0) + points +
+               (depth ? (kind != 0 ? 1 : (planes ? 3 : points)) : 0) + (colors ? points : 0) + (planes ? 9 : 0);
     }
-    source.bounds = {static_cast<int>(read_u32(bytes, 36) & 0xffffu), static_cast<int>(read_u32(bytes, 40) & 0xffffu),
-                     static_cast<int>(read_u32(bytes, 36) >> 16), static_cast<int>(read_u32(bytes, 40) >> 16)};
-    DecodedPrimitive result;
-    if (auto triangle = vertex_triangle_setup(source, state)) result.primitive = *triangle;
-    else { result.primitive = Rect{{0, 0, 0, 0}, overlay_state(), 0}; result.draws = false; }
+};
+bool textured_shade(ShadeMode mode) {
+    return static_cast<unsigned>(mode) >= static_cast<unsigned>(ShadeMode::TextureReplace);
+}
+// Pixels whose centers lie within the outline's box, before any clipping.
+template <std::size_t N>
+Bounds outline(const std::array<Point, N>& points) {
+    int x0 = points[0].x, y0 = points[0].y, x1 = x0, y1 = y0;
+    for (const auto point : points) {
+        x0 = std::min(x0, point.x); y0 = std::min(y0, point.y);
+        x1 = std::max(x1, point.x); y1 = std::max(y1, point.y);
+    }
+    return intersect({(x0 + 7) >> 4, (y0 + 7) >> 4, (x1 + 8) >> 4, (y1 + 8) >> 4}, Bounds{});
+}
+bool clips(Bounds scissor, Bounds shape) {
+    const auto left = intersect(scissor, shape);
+    return left.x0 != shape.x0 || left.y0 != shape.y0 || left.x1 != shape.x1 || left.y1 != shape.y1;
+}
+Bounds screen_scissor(Bounds scissor) {
+    const auto result = intersect(scissor, Bounds{});
+    return result.empty() ? Bounds{0, 0, 0, 0} : result;
+}
+Layout layout_of(const RenderState& state, unsigned kind, unsigned points, bool textured, bool scissor) {
+    Layout result;
+    result.kind = kind; result.points = points; result.textured = textured; result.scissor = scissor;
+    if (textured && !state.texture) throw std::invalid_argument("textured record has no image metadata");
+    result.key_word = textured && (state.color_key || state.texture->pitch_bytes() != 2 * state.texture->width());
+    result.colors = kind == 0 && state.color_write &&
+        (state.shade == ShadeMode::Gouraud || state.shade == ShadeMode::TextureGouraudModulate);
+    result.depth = state.depth_test || state.depth_write;
     return result;
 }
-} // namespace
+template <std::size_t N>
+Layout triangle_layout(const std::array<Point, N>& points, const RenderState& state) {
+    const bool textured = textured_shade(state.shade) && (state.color_write || state.color_key);
+    return layout_of(state, 0, N, textured, clips(state.scissor, outline(points)));
+}
+Layout layout_of(const Primitive& primitive) {
+    return std::visit([&](const auto& item) {
+        using T = std::decay_t<decltype(item)>;
+        if constexpr (std::is_same_v<T, Triangle>) return triangle_layout(item.source.points, item.state);
+        else if constexpr (std::is_same_v<T, Rect>) return layout_of(item.state, 1, 2, false, false);
+        else if constexpr (std::is_same_v<T, Line>)
+            return layout_of(item.state, 2, 2, false, clips(item.state.scissor, Bounds{}));
+        else return layout_of(item.state, 3, 3, true, false);
+    }, primitive);
+}
 
-DecodedPrimitive decode_primitive(const std::vector<std::uint8_t>& bytes) {
-    if (bytes.size() >= 4 && (read_u32(bytes, 0) & 0xffu) == 4) return decode_vertex_triangle(bytes);
-    const auto kind_flags = read_u32(bytes, 0);
-    require_size(bytes, record_bytes_for_kind(kind_flags));
-    const unsigned kind = kind_flags & 0xffu;
-    if (kind > 3 || ((kind_flags >> 8) & 0xffu) != primitive_record_version || (kind_flags & 0xfff00000u) != 0)
-        throw std::invalid_argument("unsupported primitive kind, version, or flags");
-    const auto modes = read_u32(bytes, 4);
-    if ((modes & 0xfff80000u) != 0 || (modes & 0xffu) > 4 || ((modes >> 8) & 0xffu) > 2 ||
-        (read_u32(bytes, 8) & 0xff000000u) != 0 || (read_u32(bytes, 12) & 0xffff0000u) != 0)
-        throw std::invalid_argument("invalid packed primitive state or reserved bits");
-    RenderState state;
-    state.color_write = (kind_flags & (1u << 16)) != 0;
-    state.depth_test = (kind_flags & (1u << 17)) != 0;
-    state.depth_write = (kind_flags & (1u << 18)) != 0;
-    if ((kind_flags & (1u << 19)) != 0) state.color_key = read_u16(bytes, 12);
-    else if (read_u32(bytes, 12) != 0) throw std::invalid_argument("disabled color key must be zero");
-    state.shade = static_cast<ShadeMode>(modes & 0xffu);
-    state.depth_func = static_cast<DepthFunc>((modes >> 8) & 0xffu);
-    state.address_u = (modes & (1u << 16)) != 0 ? AddressMode::Repeat : AddressMode::Clamp;
-    state.address_v = (modes & (1u << 17)) != 0 ? AddressMode::Repeat : AddressMode::Clamp;
-    const auto rgb = read_u32(bytes, 8);
-    state.color = {static_cast<std::uint8_t>(rgb), static_cast<std::uint8_t>(rgb >> 8),
-                   static_cast<std::uint8_t>(rgb >> 16)};
-    state.scissor = get_bounds(bytes, 16);
-    DecodedPrimitive result;
-    if ((modes & (1u << 18)) != 0) {
-        result.texture = get_texture(bytes, 48);
-        require_texture(*result.texture);
-        state.texture = Image::descriptor(static_cast<int>(result.texture->width),
-            static_cast<int>(result.texture->height), static_cast<int>(result.texture->pitch_bytes));
-    } else require_zero(bytes, 48, 64);
-    require_zero(bytes, 76, 80);
-    if (kind == 0) {
-        require_zero(bytes, 64, 76);
-        Triangle triangle;
-        triangle.state = state; triangle.bounds = get_bounds(bytes, 32);
-        for (unsigned i = 0; i < 3; ++i) {
-            triangle.snapped[i] = {read_i32(bytes, 80 + 8 * i), read_i32(bytes, 84 + 8 * i)};
-            const auto inclusive = read_u32(bytes, 116 + 16 * i);
-            if (inclusive > 1) throw std::invalid_argument("invalid edge inclusion bit");
-            triangle.edges[i] = {read_i32(bytes, 104 + 16 * i), read_i32(bytes, 108 + 16 * i),
-                                 read_i32(bytes, 112 + 16 * i), inclusive != 0};
+std::uint32_t scaled_word(std::int64_t value) {
+    if (scaled_value(value) != value) throw std::invalid_argument("plane value is not representable");
+    const std::uint64_t size = static_cast<std::uint64_t>(value < 0 ? -value : value);
+    unsigned shift = 0;
+    while ((size >> (4 + shift)) >= (1u << 27)) ++shift;
+    const auto mantissa = static_cast<std::uint32_t>(size >> (4 + shift));
+    return ((value < 0 ? 0u - mantissa : mantissa) << 4) | shift;
+}
+std::int64_t scaled_word_value(std::uint32_t word) {
+    const unsigned shift = word & 15u;
+    if (shift > 11) return 0;
+    const std::int64_t magnitude = word >> 4;
+    return ((word >> 31) != 0 ? magnitude - (std::int64_t{1} << 28) : magnitude) * (std::int64_t{16} << shift);
+}
+std::uint32_t rgb_word(Color color) {
+    return color.r | (static_cast<std::uint32_t>(color.g) << 8) | (static_cast<std::uint32_t>(color.b) << 16);
+}
+Color word_rgb(std::uint32_t word) {
+    return {static_cast<std::uint8_t>(word), static_cast<std::uint8_t>(word >> 8), static_cast<std::uint8_t>(word >> 16)};
+}
+unsigned log2_size(std::uint32_t value) {
+    unsigned result = 0;
+    while ((1u << result) != value) ++result;
+    return result;
+}
+
+class RecordWriter {
+public:
+    RecordWriter(const Layout& layout, const RenderState& state, const std::optional<TextureDescriptor>& texture)
+        : layout_(layout) {
+        validate_state_fields(state);
+        Color color = state.color;
+        if (layout.colors) color = {0, 0, 0};
+        else if (layout.textured && state.shade != ShadeMode::TextureFlatModulate &&
+                 state.shade != ShadeMode::TextureGouraudModulate) color = {255, 255, 255};
+        put(rgb_word(color) | (layout.kind << 24) | (layout.kind == 0 && layout.points == 4 ? 1u << 26 : 0u) |
+            (layout.textured ? 1u << 27 : 0u) | (layout.key_word ? 1u << 28 : 0u) | (layout.scissor ? 1u << 29 : 0u) |
+            (layout.colors ? 1u << 30 : 0u) | (layout.depth ? 1u << 31 : 0u));
+        if (layout.scissor) {
+            const auto box = screen_scissor(state.scissor);
+            put(static_cast<std::uint32_t>(box.x0) | (static_cast<std::uint32_t>(box.y0) << 16));
+            put(static_cast<std::uint32_t>(box.x1) | (static_cast<std::uint32_t>(box.y1) << 16));
         }
-        const std::array<Plane*, 7> planes{&triangle.z, &triangle.r, &triangle.g, &triangle.b,
-                                          &triangle.q, &triangle.u, &triangle.v};
-        for (unsigned i = 0; i < planes.size(); ++i)
-            *planes[i] = {read_i64(bytes, 152 + 24 * i), read_i64(bytes, 160 + 24 * i),
-                           read_i64(bytes, 168 + 24 * i)};
-        result.primitive = triangle;
-    } else {
-        const auto depth = read_u32(bytes, 64);
-        if (depth > depth_max) throw std::invalid_argument("packed constant depth exceeds D24");
-        if (kind == 1) {
-            require_zero(bytes, 68, 76);
-            result.primitive = Rect{get_bounds(bytes, 32), state, depth};
-        } else if (kind == 2) {
-            require_zero(bytes, 32, 48);
-            result.primitive = Line{{read_i32(bytes, 68), read_i32(bytes, 72)},
-                                     {read_i32(bytes, 80), read_i32(bytes, 84)}, state, depth};
-        } else {
-            result.primitive = Sprite{get_bounds(bytes, 32), read_i32(bytes, 68), read_i32(bytes, 72), state, depth};
+        if (layout.textured) {
+            if (!texture) throw std::invalid_argument("textured record needs a GPU texture descriptor");
+            require_texture(*texture);
+            if (texture->width != static_cast<unsigned>(state.texture->width()) ||
+                texture->height != static_cast<unsigned>(state.texture->height()) ||
+                texture->pitch_bytes != static_cast<unsigned>(state.texture->pitch_bytes()))
+                throw std::invalid_argument("packed texture descriptor differs from bound image");
+            put((texture->base >> 2) | (log2_size(texture->width) << 21) | (log2_size(texture->height) << 25) |
+                (state.address_u == AddressMode::Repeat ? 1u << 29 : 0u) |
+                (state.address_v == AddressMode::Repeat ? 1u << 30 : 0u));
+        }
+        if (layout.key_word) put(state.color_key.value_or(0) | ((texture->pitch_bytes / 4) << 16));
+    }
+    void points(const Point* list, const RenderState& state, bool cull) {
+        for (unsigned i = 0; i < layout_.points; ++i) {
+            if (list[i].x < 0 || list[i].x > maximum_point || list[i].y < 0 || list[i].y > maximum_point)
+                throw std::invalid_argument("record point outside its Q4 range");
+            auto word = static_cast<std::uint32_t>(list[i].x) | (static_cast<std::uint32_t>(list[i].y) << 16);
+            if (i == 0) word |= (state.color_write ? 1u << 14 : 0u) | (state.depth_test ? 1u << 15 : 0u) |
+                                (state.depth_write ? 1u << 30 : 0u) | (state.color_key && layout_.textured ? 1u << 31 : 0u);
+            if (i == 1) word |= (static_cast<std::uint32_t>(state.depth_func) << 14) | (cull ? 1u << 30 : 0u);
+            put(word);
         }
     }
-    if (needs_texture(result.primitive) && !result.texture)
-        throw std::invalid_argument("packed primitive is missing its texture descriptor");
-    validate_primitive(result.primitive);
+    void plane(const Plane& value, bool depth = false) {
+        put(depth ? static_cast<std::uint32_t>(value.seed) : scaled_word(value.seed));
+        put(scaled_word(value.step_x)); put(scaled_word(value.step_y));
+    }
+    void put(std::uint32_t word) {
+        bytes_.resize(bytes_.size() + 4);
+        write_u32(bytes_, bytes_.size() - 4, word);
+    }
+    std::vector<std::uint8_t> finish() {
+        if (bytes_.size() != 4u * layout_.words()) throw std::logic_error("record size differs from its layout");
+        return std::move(bytes_);
+    }
+private:
+    Layout layout_;
+    std::vector<std::uint8_t> bytes_;
+};
+
+template <class Source>
+std::vector<std::uint8_t> encode_corners(const Source& source, const RenderState& state,
+                                         const std::optional<TextureDescriptor>& texture) {
+    const auto layout = triangle_layout(source.points, state);
+    RecordWriter record(layout, state, texture);
+    record.points(source.points.data(), state, source.cull_negative);
+    if (layout.depth) {
+        if (layout.textured) record.plane(source.depth_plane, true);
+        else for (const auto value : source.depth) record.put(value);
+    }
+    if (layout.colors) for (const auto color : source.colors) record.put(rgb_word(color));
+    if (layout.textured) for (const auto* plane : {&source.q, &source.u, &source.v}) record.plane(*plane);
+    return record.finish();
+}
+
+} // namespace
+
+std::array<TriangleSource, 2> split_strip(const TriangleStrip& strip) {
+    std::array<TriangleSource, 2> result;
+    constexpr std::array<std::array<unsigned, 3>, 2> corners{{{{0, 1, 2}}, {{1, 3, 2}}}};
+    for (unsigned half = 0; half < 2; ++half) {
+        auto& triangle = result[half];
+        for (unsigned i = 0; i < 3; ++i) {
+            triangle.points[i] = strip.points[corners[half][i]];
+            triangle.depth[i] = strip.depth[corners[half][i]];
+            triangle.colors[i] = strip.colors[corners[half][i]];
+        }
+        triangle.depth_plane = strip.depth_plane;
+        triangle.q = strip.q; triangle.u = strip.u; triangle.v = strip.v;
+        triangle.cull_negative = strip.cull_negative;
+    }
+    return result;
+}
+
+std::size_t record_bytes(const Primitive& primitive) { return 4u * layout_of(primitive).words(); }
+
+std::vector<std::uint8_t> encode_triangle(const TriangleSource& source, const RenderState& state,
+                                          std::optional<TextureDescriptor> texture) {
+    (void)derive_triangle(source, state); // Validates every field the GPU will use.
+    return encode_corners(source, state, texture);
+}
+std::vector<std::uint8_t> encode_strip(const TriangleStrip& strip, const RenderState& state,
+                                       std::optional<TextureDescriptor> texture) {
+    for (const auto& half : split_strip(strip)) (void)derive_triangle(half, state);
+    return encode_corners(strip, state, texture);
+}
+
+std::vector<std::uint8_t> encode_record(const Primitive& primitive, std::optional<TextureDescriptor> texture) {
+    validate_primitive(primitive);
+    if (const auto* triangle = std::get_if<Triangle>(&primitive))
+        return encode_corners(triangle->source, triangle->state, texture);
+    const auto layout = layout_of(primitive);
+    return std::visit([&](const auto& item) -> std::vector<std::uint8_t> {
+        using T = std::decay_t<decltype(item)>;
+        if constexpr (std::is_same_v<T, Triangle>) throw std::logic_error("triangle handled above");
+        else {
+            RecordWriter record(layout, item.state, texture);
+            if constexpr (std::is_same_v<T, Line>) {
+                const std::array<Point, 2> points{Point{16 * item.a.x + 8, 16 * item.a.y + 8},
+                                                  Point{16 * item.b.x + 8, 16 * item.b.y + 8}};
+                record.points(points.data(), item.state, false);
+            } else {
+                // The host clips: only visible pixels reach the record.
+                auto box = intersect(intersect(item.bounds, item.state.scissor), Bounds{});
+                const bool empty = box.empty();
+                if (empty) box = {0, 0, 0, 0};
+                const Point first{16 * box.x0, 16 * box.y0}, last{16 * box.x1, 16 * box.y1};
+                if constexpr (std::is_same_v<T, Rect>) {
+                    const std::array<Point, 2> points{first, last};
+                    record.points(points.data(), item.state, false);
+                } else {
+                    const Point source = empty ? Point{0, 0} :
+                        Point{16 * (item.source_x + box.x0 - item.bounds.x0),
+                              16 * (item.source_y + box.y0 - item.bounds.y0)};
+                    const std::array<Point, 3> points{source, first, last};
+                    record.points(points.data(), item.state, false);
+                }
+            }
+            if (layout.depth) record.put(item.depth << 8);
+            return record.finish();
+        }
+    }, primitive);
+}
+
+DecodedRecord decode_record(const std::vector<std::uint8_t>& bytes) {
+    if (bytes.size() % 4 != 0 || bytes.size() < 4 * minimum_record_words || bytes.size() > maximum_record_bytes)
+        throw std::invalid_argument("invalid record length");
+    std::size_t cursor = 0;
+    const auto next = [&] {
+        const auto word = read_u32(bytes, cursor); // Throws past the end.
+        cursor += 4;
+        return word;
+    };
+    const auto header = next();
+    Layout layout;
+    layout.kind = (header >> 24) & 3u;
+    const bool two = (header >> 26) & 1u;
+    layout.textured = (header >> 27) & 1u; layout.key_word = (header >> 28) & 1u;
+    layout.scissor = (header >> 29) & 1u; layout.colors = (header >> 30) & 1u; layout.depth = (header >> 31) & 1u;
+    layout.points = layout.kind == 0 ? (two ? 4 : 3) : (layout.kind == 3 ? 3 : 2);
+    if ((layout.kind != 0 && (two || layout.colors)) ||
+        ((layout.kind == 1 || layout.kind == 2) && layout.textured) || (layout.kind == 3 && !layout.textured) ||
+        (layout.key_word && !layout.textured) || bytes.size() != 4u * layout.words())
+        throw std::invalid_argument("record header does not match its kind or length");
+    RenderState state;
+    state.color = word_rgb(header);
+    if (layout.scissor) {
+        const auto first = next(), last = next();
+        if (((first | last) & 0xfe00fc00u) != 0) throw std::invalid_argument("record scissor exceeds its fields");
+        state.scissor = {static_cast<int>(first & 0xffffu), static_cast<int>(first >> 16),
+                         static_cast<int>(last & 0xffffu), static_cast<int>(last >> 16)};
+    }
+    DecodedRecord result;
+    std::uint32_t key_word = 0;
+    if (layout.textured) {
+        const auto word = next();
+        if ((word >> 31) != 0) throw std::invalid_argument("reserved texture bit is set");
+        TextureDescriptor texture{(word & 0x1fffffu) << 2, 1u << ((word >> 21) & 15u), 1u << ((word >> 25) & 15u), 0};
+        state.address_u = (word >> 29) & 1u ? AddressMode::Repeat : AddressMode::Clamp;
+        state.address_v = (word >> 30) & 1u ? AddressMode::Repeat : AddressMode::Clamp;
+        if (layout.key_word) key_word = next();
+        texture.pitch_bytes = layout.key_word ? (key_word >> 16) * 4 : 2 * texture.width;
+        require_texture(texture);
+        state.texture = Image::descriptor(static_cast<int>(texture.width), static_cast<int>(texture.height),
+                                          static_cast<int>(texture.pitch_bytes));
+        result.texture = texture;
+    }
+    TriangleStrip strip;
+    for (unsigned i = 0; i < layout.points; ++i) {
+        const auto word = next();
+        const auto spare = word & 0xc000c000u;
+        if (i == 0) {
+            state.color_write = (word >> 14) & 1u; state.depth_test = (word >> 15) & 1u;
+            state.depth_write = (word >> 30) & 1u;
+            if ((word >> 31) != 0 && layout.textured) state.color_key = static_cast<std::uint16_t>(key_word);
+            if ((state.depth_test || state.depth_write) && !layout.depth)
+                throw std::invalid_argument("record uses depth without depth words");
+        } else if (i == 1) {
+            if (((word >> 14) & 3u) == 3 || (word >> 31) != 0) throw std::invalid_argument("invalid depth function");
+            state.depth_func = static_cast<DepthFunc>((word >> 14) & 3u);
+            strip.cull_negative = (word >> 30) & 1u;
+        } else if (spare != 0) throw std::invalid_argument("reserved point bits are set");
+        strip.points[i] = {static_cast<int>(word & 0x3fffu), static_cast<int>((word >> 16) & 0x3fffu)};
+    }
+    if (layout.kind != 0) {
+        const auto depth = layout.depth ? next() >> 8 : 0;
+        const auto pixel = [](Point point) { return Point{point.x >> 4, point.y >> 4}; };
+        if (layout.kind == 2) {
+            result.primitives.push_back(Line{pixel(strip.points[0]), pixel(strip.points[1]), state, depth});
+        } else if (layout.kind == 1) {
+            // Pixels whose centers the rectangle covers, clipped as drawn.
+            const auto& p = strip.points;
+            const Bounds box = intersect({(p[0].x + 7) >> 4, (p[0].y + 7) >> 4, (p[1].x + 8) >> 4, (p[1].y + 8) >> 4},
+                                         state.scissor);
+            state.scissor = {};
+            if (!intersect(box, Bounds{}).empty()) result.primitives.push_back(Rect{box, state, depth});
+        } else {
+            const auto source = pixel(strip.points[0]), first = pixel(strip.points[1]), last = pixel(strip.points[2]);
+            state.shade = rgb_word(state.color) == 0xffffffu ? ShadeMode::TextureReplace : ShadeMode::TextureFlatModulate;
+            const Sprite sprite{{first.x, first.y, last.x, last.y}, source.x, source.y, state, depth};
+            if (!intersect(intersect(sprite.bounds, state.scissor), Bounds{}).empty()) result.primitives.push_back(sprite);
+        }
+        for (const auto& primitive : result.primitives) validate_primitive(primitive);
+        return result;
+    }
+    const auto plane = [&](bool depth) {
+        Plane value;
+        const auto seed = next();
+        value.seed = depth ? static_cast<std::int64_t>(seed) : scaled_word_value(seed);
+        value.step_x = scaled_word_value(next()); value.step_y = scaled_word_value(next());
+        return value;
+    };
+    if (layout.depth) {
+        if (layout.textured) strip.depth_plane = plane(true);
+        else for (unsigned i = 0; i < layout.points; ++i) strip.depth[i] = next();
+    }
+    if (layout.colors) for (unsigned i = 0; i < layout.points; ++i) strip.colors[i] = word_rgb(next());
+    if (layout.textured) { strip.q = plane(false); strip.u = plane(false); strip.v = plane(false); }
+    if (layout.textured) state.shade = layout.colors ? ShadeMode::TextureGouraudModulate :
+        (rgb_word(state.color) == 0xffffffu ? ShadeMode::TextureReplace : ShadeMode::TextureFlatModulate);
+    else state.shade = layout.colors ? ShadeMode::Gouraud : ShadeMode::Flat;
+    const auto halves = split_strip(strip);
+    for (unsigned half = 0; half < (two ? 2u : 1u); ++half)
+        if (auto triangle = derive_triangle(halves[half], state)) result.primitives.push_back(*triangle);
     return result;
 }
 
@@ -617,9 +737,10 @@ HostProgram build_pass_heap(const Pass& pass, const TileBins& bins,
     std::vector<std::uint32_t> records;
     records.reserve(pass.primitives.size());
     for (std::size_t index = 0; index < pass.primitives.size(); ++index) {
-        const auto address = heap.allocate(record_bytes(pass.primitives[index]));
-        heap.put(address, encode_primitive(pass.primitives[index], bindings[index]));
-        records.push_back(address);
+        const auto record = encode_record(pass.primitives[index], bindings[index]);
+        const auto address = heap.allocate(record.size());
+        heap.put(address, record);
+        records.push_back(encode_reference(address, record.size()));
     }
     std::array<TileEntry, tile_count> entries{};
     HostProgram result;

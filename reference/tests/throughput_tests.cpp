@@ -161,6 +161,7 @@ void pipeline_dataflow() {
                             ShadeMode::TextureGouraudModulate}) {
         run("warm textured triangles accept and commit1024 consecutive fragments", [shade] {
             auto primitive = throughput_workloads::triangle(true); primitive.state.shade = shade;
+            primitive = *derive_triangle(primitive.source, primitive.state);
             OpaqueTile tile; tile.clear(0, depth_max); warm_cache(tile, primitive);
             ThroughputMonitor monitor;
             tile.set_cycle_observer([&](const FragmentCycle& event) { monitor.observe(event); });
@@ -267,6 +268,7 @@ void pipeline_dataflow() {
                 if (((x + y) & 1) == 0) texture->at(x, y) = 0x4321;
         primitive.state.texture = texture; primitive.state.color_key = 0x4321;
         primitive.state.color_write = false;
+        primitive = *derive_triangle(primitive.source, primitive.state);
         Rect farther{{0, 0, tile_size, tile_size}, throughput_workloads::depth_state(), 0xf00000};
         farther.state.color = {17, 231, 73};
         OpaqueTile tile; tile.clear(0, depth_max);
