@@ -65,7 +65,16 @@ module nano_gpu_core #(
         S_UPLOAD_HEADER_REQ=73, S_UPLOAD_HEADER_WAIT=74,
         S_UPLOAD_CODE=75, S_UPLOAD_CODE_REQ=76, S_UPLOAD_CODE_WAIT=77,
         S_COPY_INIT_PREP=78, S_SETUP=79;
+    // The executor (state) runs commands; a DRAW_PASS hands its tiles to a
+    // second controller (pstate) and retires. While that pass runs, only a
+    // WRITE_HEAP marked "during a pass" and one PRESENT execute; everything
+    // else, and the swap, waits for it. completed_sequence holds at the last
+    // command before the pass until it ends.
     reg [7:0] state /*verilator public_flat_rd*/;
+    reg [7:0] pstate; reg [4:0] pbeat;
+    wire pass_busy=pstate!=S_IDLE;
+    reg [31:0] retired_sequence;
+    reg upload_overlap, present_id;
     reg initialized, front_id, sealed, depth_valid, pass_active, copy_active;
     // Overlapped PRESENT. The command is accepted at once and its target
     // sealed; the swap still happens at vertical blank. Meanwhile only
@@ -129,7 +138,7 @@ module nano_gpu_core #(
     assign ready = initialized && !host_recovering;
     assign fault = fault_pending || state == S_FAULT;
     // A PRESENT waiting for its swap or reply keeps the core busy, as before.
-    assign busy = !ready || state != S_IDLE || host_cmd_valid || present_wait || present_reply_due;
+    assign busy = !ready || state != S_IDLE || pass_busy || host_cmd_valid || present_wait || present_reply_due;
     reg host_cmd_pop, payload_req, response_valid;
     reg [9:0] payload_offset;
     reg [7:0] response_data;
@@ -219,8 +228,8 @@ module nano_gpu_core #(
     // final request is bounded by the validated count's low nibble.
     wire [4:0] reference_words=(reference_count[20:4]!=reference_index[20:4]) ?
         5'd16 : {1'b0,reference_count[3:0]};
-    wire reference_from_buffer=state==S_REF_BUFFER;
-    wire reference_active_word=(state==S_REF_DATA&&mem_r_valid[2]&&beat==0)||reference_from_buffer;
+    wire reference_from_buffer=pstate==S_REF_BUFFER;
+    wire reference_active_word=(pstate==S_REF_DATA&&mem_r_valid[2]&&pbeat==0)||reference_from_buffer;
     wire prefetch_reference=batch_references&&!reference_window_end&&
         (reference_from_buffer ? !next_reference_is_last : mem_done[2]&&!last_reference);
     reg [4:0] tile_x_index;
@@ -269,7 +278,7 @@ module nano_gpu_core #(
     wire st_xfer_last = st_row==31 && (st_transfer_depth || !st_xfer_depth);
     wire st_row_word_last = st_beat=={st_transfer_depth,4'hf};
     wire [9:0] st_pixel_address = {st_row,st_transfer_depth ? st_beat : {st_beat[3:0],1'b0}};
-    wire row_depth_request = (transfer_depth && state==S_LOAD_CMD) ||
+    wire row_depth_request = (transfer_depth && pstate==S_LOAD_CMD) ||
         (st_transfer_depth && st_state==ST_CMD);
     reg [31:0] packed_word;
     reg [22:0] boot_address;
@@ -474,7 +483,7 @@ module nano_gpu_core #(
     endfunction
     task automatic complete_command;
         begin
-            completed_sequence<=command_sequence;
+            retired_sequence<=command_sequence;
             host_cmd_pop<=1;
             state<=S_IDLE;
         end
@@ -500,12 +509,12 @@ module nano_gpu_core #(
     task automatic finish_reference;
         begin
             if(last_reference) begin
-                row<=0; beat<=0; transfer_depth<=0; store_constant<=0;
-                xfer_color<=1; xfer_depth<=!depth_discard; state<=S_STORE_CMD;
+                row<=0; pbeat<=0; transfer_depth<=0; store_constant<=0;
+                xfer_color<=1; xfer_depth<=!depth_discard; pstate<=S_STORE_CMD;
             end
             else begin
                 reference_index<=next_reference_index;
-                state<=batch_references&&!reference_window_end ? S_REF_BUFFER : S_REF_CMD;
+                pstate<=batch_references&&!reference_window_end ? S_REF_BUFFER : S_REF_CMD;
             end
         end
     endtask
@@ -519,12 +528,12 @@ module nano_gpu_core #(
     task automatic next_tile;
         begin
             // The pass completes once its last tile stores have reached SDRAM.
-            if(tile_index==299) state<=S_PASS_DRAIN;
+            if(tile_index==299) pstate<=S_PASS_DRAIN;
             else begin
                 tile_index<=tile_index+1;
                 if(tile_x_index==19) begin tile_x_index<=0; tile_y_index<=tile_y_index+1; end
                 else tile_x_index<=tile_x_index+1;
-                state<=S_ENTRY_CMD;
+                pstate<=S_ENTRY_CMD;
             end
         end
     endtask
@@ -556,7 +565,7 @@ module nano_gpu_core #(
     wire [22:0] current_row_pixel = global_pixel(tile_origin_x,tile_origin_y+{4'd0,row});
     wire [22:0] store_address = transfer_depth ? DEPTH_BASE+(current_row_pixel<<2) :
         color_base(target_id)+(current_row_pixel<<1);
-    wire [9:0] store_pixel_address = {row,transfer_depth ? beat : {beat[3:0],1'b0}};
+    wire [9:0] store_pixel_address = {row,transfer_depth ? pbeat : {pbeat[3:0],1'b0}};
     wire [22:0] st_row_pixel = global_pixel({st_tile_x,5'b0},{st_tile_y,5'b0}+{4'd0,st_row});
     wire [22:0] st_store_address = st_transfer_depth ? DEPTH_BASE+(st_row_pixel<<2) :
         color_base(target_id)+(st_row_pixel<<1);
@@ -629,49 +638,7 @@ module nano_gpu_core #(
         S_DESC_CMD: begin
             mem_cmd_valid[2]=1; mem_cmd_addr[46 +:23]=upload_address; mem_cmd_words[10 +:5]=8;
         end
-        S_ENTRY_CMD: begin
-            mem_cmd_valid[2]=1; mem_cmd_addr[46 +:23]=table_address+{11'd0,tile_index,3'b0}; mem_cmd_words[10 +:5]=2;
-        end
-        S_REF_CMD: begin
-            mem_cmd_valid[2]=1; mem_cmd_addr[46 +:23]=list_address+{reference_index,2'b0};
-            mem_cmd_words[10 +:5]=batch_references ? reference_words : 5'd1;
-        end
-        S_REF_DATA: begin
-            mem_r_ready[2]=1;
-            copy_ram_we=mem_r_valid[2]&&beat!=0&&!reset&&!fault_pending&&!abort_pending&&!foreground_quiet;
-            copy_ram_waddr={5'd0,beat}; copy_ram_wdata=mem_r_data[64 +:32];
-        end
-        S_REF_DONE,S_REF_BUFFER: begin
-            // Prefetch one held pointer for the next draw. The first was
-            // consumed on arrival, so a singleton takes the same path.
-            copy_ram_re=prefetch_reference&&!fault_pending&&!abort_pending&&!foreground_quiet;
-            copy_ram_raddr={5'd0,next_reference_index[3:0]};
-        end
-        S_RECORD_CMD: begin
-            mem_cmd_valid[2]=1; mem_cmd_addr[46 +:23]=record_address;
-            mem_cmd_words[10 +:5]=record_burst;
-        end
-        S_DESC_DATA,S_ENTRY_DATA: mem_r_ready[2]=1;
-        S_RECORD_DATA: mem_r_ready[2]=1;
-        S_TILE_INIT: begin
-            tile_pix_we={clear_depth_enable,clear_color_enable};
-            tile_pix_write_pair=1;
-        end
-        S_LOAD_CMD: begin
-            // Only after earlier tile stores complete: S_LOAD_DONE then
-            // waits for this load's own completion.
-            mem_cmd_valid[3]=mem3_outstanding==0 && !st_busy; mem_cmd_addr[69 +:23]=store_address;
-            mem_cmd_words[15 +:5]=16;
-        end
-        S_LOAD_DATA: begin
-            mem_r_ready[3]=1;
-            tile_pix_write_pair=!transfer_depth;
-            tile_pix_color=mem_r_data[96 +:32];
-            tile_pix_depth=mem_r_data[96 +:24];
-            tile_pix_addr=store_pixel_address;
-            if(mem_r_valid[3]) tile_pix_we=transfer_depth ? 2'b10 : 2'b01;
-        end
-        S_DRAW_START: tile_cmd_valid=1;
+        S_DESC_DATA: mem_r_ready[2]=1;
         S_REPLY: begin
             response_valid=1;
             response_data=(reply_has_readback && reply_index>=36) ? reply_data_hold : reply_byte(reply_index);
@@ -706,6 +673,52 @@ module nano_gpu_core #(
             mem_w_strb[20 +:4]={copy_high_valid,copy_high_valid,copy_low_valid,copy_low_valid};
             if(mem_w_ready[5]) begin copy_ram_re=1; copy_ram_raddr=copy_word[8:0]+9'd1; end
         end
+        default: begin end
+        endcase
+        case(pstate)
+        S_ENTRY_CMD: begin
+            mem_cmd_valid[2]=1; mem_cmd_addr[46 +:23]=table_address+{11'd0,tile_index,3'b0}; mem_cmd_words[10 +:5]=2;
+        end
+        S_REF_CMD: begin
+            mem_cmd_valid[2]=1; mem_cmd_addr[46 +:23]=list_address+{reference_index,2'b0};
+            mem_cmd_words[10 +:5]=batch_references ? reference_words : 5'd1;
+        end
+        S_REF_DATA: begin
+            mem_r_ready[2]=1;
+            copy_ram_we=mem_r_valid[2]&&pbeat!=0&&!reset&&!fault_pending&&!abort_pending&&!foreground_quiet;
+            copy_ram_waddr={5'd0,pbeat}; copy_ram_wdata=mem_r_data[64 +:32];
+        end
+        S_REF_DONE,S_REF_BUFFER: begin
+            // Prefetch one held pointer for the next draw. The first was
+            // consumed on arrival, so a singleton takes the same path.
+            copy_ram_re=prefetch_reference&&!fault_pending&&!abort_pending&&!foreground_quiet;
+            copy_ram_raddr={5'd0,next_reference_index[3:0]};
+        end
+        S_RECORD_CMD: begin
+            mem_cmd_valid[2]=1; mem_cmd_addr[46 +:23]=record_address;
+            mem_cmd_words[10 +:5]=record_burst;
+        end
+        S_ENTRY_DATA: mem_r_ready[2]=1;
+        S_RECORD_DATA: mem_r_ready[2]=1;
+        S_TILE_INIT: begin
+            tile_pix_we={clear_depth_enable,clear_color_enable};
+            tile_pix_write_pair=1;
+        end
+        S_LOAD_CMD: begin
+            // Only after earlier tile stores complete: S_LOAD_DONE then
+            // waits for this load's own completion.
+            mem_cmd_valid[3]=mem3_outstanding==0 && !st_busy; mem_cmd_addr[69 +:23]=store_address;
+            mem_cmd_words[15 +:5]=16;
+        end
+        S_LOAD_DATA: begin
+            mem_r_ready[3]=1;
+            tile_pix_write_pair=!transfer_depth;
+            tile_pix_color=mem_r_data[96 +:32];
+            tile_pix_depth=mem_r_data[96 +:24];
+            tile_pix_addr=store_pixel_address;
+            if(mem_r_valid[3]) tile_pix_we=transfer_depth ? 2'b10 : 2'b01;
+        end
+        S_DRAW_START: tile_cmd_valid=1;
         default: begin end
         endcase
         // Store engine. Client 3 is otherwise idle while it runs: LOAD waits
@@ -749,7 +762,7 @@ module nano_gpu_core #(
     // fault edge cannot leak into a later draw.
     reg record_load_valid, record_load_last;
     reg [31:0] record_load_data;
-    wire record_load_accept = state==S_RECORD_DATA && mem_r_valid[2] && mem_r_ready[2] &&
+    wire record_load_accept = pstate==S_RECORD_DATA && mem_r_valid[2] && mem_r_ready[2] &&
         !reset && !renderer_reset && !abort_pending && !fault_pending && !foreground_quiet;
     always @(posedge clk) begin
         if(reset || renderer_reset) record_load_valid<=0;
@@ -762,8 +775,9 @@ module nano_gpu_core #(
 
     always @(posedge clk) begin
         if(reset) begin
+            pstate<=S_IDLE; pbeat<=0; upload_overlap<=0; present_id<=0;
             state<=S_BOOT_WAIT; initialized<=0; front_id<=0; sealed<=0; color_valid<=0; depth_valid<=0;
-            pass_active<=0; copy_active<=0; epoch<=1; completed_sequence<=0; fence_token<=0; present_token<=0;
+            pass_active<=0; copy_active<=0; epoch<=1; completed_sequence<=0; retired_sequence<=0; fence_token<=0; present_token<=0;
             cycle_counter<=0; pixel_phase<=0; video_pixel_ce<=0;
             abort_sync1<=0; abort_sync2<=0; abort_previous<=0; abort_pending<=0; fault_pending<=0; fault_code<=0;
             foreground_quiet<=0;
@@ -804,6 +818,7 @@ module nano_gpu_core #(
             copy_address_steps<=0; copy_extent_address<=0;
         end else begin
             cycle_counter<=cycle_counter+1;
+            if(!pass_busy) completed_sequence<=retired_sequence;
             pixel_phase<=pixel_phase+1; video_pixel_ce<=pixel_tick;
             renderer_reset<=0; texture_reset<=0; host_abort<=0; host_cmd_pop<=0; tex_flush<=0;
             st_clear_valid<=st_re && !st_constant && (st_clear_color || st_clear_depth);
@@ -868,21 +883,21 @@ module nano_gpu_core #(
             default: begin end
             endcase
             if(abort_pending && !tile_busy && foreground_quiet && pending_memory[5:1]==0) begin
-                state<=S_RECOVER; renderer_reset<=1; texture_reset<=1; host_abort<=1; st_state<=ST_IDLE;
+                state<=S_RECOVER; pstate<=S_IDLE; renderer_reset<=1; texture_reset<=1; host_abort<=1; st_state<=ST_IDLE;
                 abort_pending<=0; fault_pending<=0; fault_code<=0;
-                completed_sequence<=0; fence_token<=0; present_token<=0;
+                completed_sequence<=0; retired_sequence<=0; fence_token<=0; present_token<=0;
                 pass_active<=0; copy_active<=0; sealed<=0;
                 present_wait<=0; present_reply_due<=0; present_reply<=0;
                 if(epoch==32'hffffffff) begin fault_pending<=1; fault_code<=8'hff; state<=S_FAULT; host_abort<=0; end
                 else epoch<=epoch+1;
             end else if(fault_pending && foreground_quiet && pending_memory[5:1]==0) begin
-                state<=S_FAULT; renderer_reset<=1; texture_reset<=1; st_state<=ST_IDLE;
+                state<=S_FAULT; pstate<=S_IDLE; renderer_reset<=1; texture_reset<=1; st_state<=ST_IDLE;
             end else begin
                 // The pending PRESENT swaps at vertical blank whatever the
-                // executor is doing: only WRITE_HEAP can run meanwhile, and it
-                // touches neither target_id nor reply_token.
-                if(present_wait && vblank_pulse && !fault_pending && !abort_pending) begin
-                    front_id<=target_id; present_token<=reply_token; sealed<=0;
+                // executor is doing, once its pass has ended: only WRITE_HEAP can
+                // run meanwhile, and it does not touch reply_token.
+                if(present_wait && !pass_busy && vblank_pulse && !fault_pending && !abort_pending) begin
+                    front_id<=present_id; present_token<=reply_token; sealed<=0;
                     present_wait<=0; present_reply_due<=1;
                 end
                 case(state)
@@ -897,7 +912,7 @@ module nano_gpu_core #(
                     // The swapped PRESENT's reply precedes every later reply.
                     present_reply_due<=0; present_reply<=1; start_reply(reply_token,0,0);
                 end else if(initialized && !host_recovering && host_cmd_valid && !host_cmd_pop &&
-                        (!present_wait || host_cmd_opcode==3)) begin
+                        (host_cmd_opcode==3 || (!present_wait && (!pass_busy || host_cmd_opcode==7)))) begin
                     capture_index<=0; capture_invalid<=0; copy_command_invalid<=0;
                     copy_range_bad<=0; copy_empty<=0;
                     case(host_cmd_opcode)
@@ -921,7 +936,8 @@ module nano_gpu_core #(
                         end
                         1: begin
                             upload_length<=capture_word_data[10:0];
-                            if(capture_word_data==0 || capture_word_data>956 ||
+                            upload_overlap<=capture_word_data[31];
+                            if(capture_word_data[30:0]==0 || capture_word_data[30:0]>956 ||
                                {1'b0,upload_address}+{13'd0,capture_word_data[10:0]}>24'h800000) capture_invalid<=1;
                         end
                         default: capture_invalid<=1;
@@ -931,7 +947,7 @@ module nano_gpu_core #(
                         if(!valid_heap(capture_word_data,33'd32,1)) capture_invalid<=1;
                     end
                     7: if(capture_index[5:2]==0) begin
-                        target_id<=capture_word_data[0];
+                        present_id<=capture_word_data[0];
                         if(|capture_word_data[31:1]) capture_invalid<=1;
                     end
                     8: case(capture_index[5:2])
@@ -1020,7 +1036,7 @@ module nano_gpu_core #(
                         start_reply(0,1,0);
                     end
                     3: if(capture_invalid) raise_fault(3);
-                       else begin
+                       else if(!pass_busy || upload_overlap) begin
                            upload_cursor<=0; read_cursor<=0; read_lane<=0;
                            read_length<=payload_length-11'd8;
                            upload_descriptor<=0; state<=S_UPLOAD_PREP;
@@ -1028,7 +1044,8 @@ module nano_gpu_core #(
                     4: if(capture_invalid) raise_fault(3);
                        else begin tex_flush<=1; state<=S_DESC_CMD; end
                     6: begin fence_token<=packet_word; start_reply(packet_word,0,0); end
-                    7: if(capture_invalid || target_id==front_id || sealed || !color_valid[target_id]) raise_fault(4);
+                    7: if(capture_invalid || present_id==front_id || sealed ||
+                          !(color_valid[present_id] || (pass_active && present_id==target_id))) raise_fault(4);
                        else begin
                            sealed<=1; present_wait<=1; present_sequence<=command_sequence;
                            reply_token<=packet_word; complete_command();
@@ -1152,94 +1169,9 @@ module nano_gpu_core #(
                     else begin
                         depth_keep<=depth_valid;
                         color_valid[target_id]<=0; depth_valid<=0; pass_active<=1; tile_ram_clear<=0;
-                        tile_index<=0; tile_x_index<=0; tile_y_index<=0; references_seen<=0; state<=S_ENTRY_CMD;
+                        tile_index<=0; tile_x_index<=0; tile_y_index<=0; references_seen<=0; pstate<=S_ENTRY_CMD;
+                        complete_command();
                     end
-                end
-                S_ENTRY_CMD: if(mem_cmd_ready[2]) begin beat<=0; state<=S_ENTRY_DATA; end
-                S_ENTRY_DATA: if(mem_r_valid[2]) begin
-                    if(beat==0) list_address<=mem_r_data[64 +:23]; else reference_count<=mem_r_data[64 +:21];
-                    if((beat==0 && |mem_r_data[64+23 +:9]) || (beat==1 && |mem_r_data[64+21 +:11])) raise_fault(6);
-                    beat<=beat+1; if(mem_r_last[2]) state<=S_ENTRY_DONE;
-                end
-                S_ENTRY_DONE: if(mem_done[2]) begin
-                    if((reference_count==0 && list_address!=0) || reference_count>21'd1048576 || pass_reference_total>22'd1048576 ||
-                       (reference_count!=0 && !valid_heap({9'd0,list_address},{10'd0,reference_count,2'b0},1))) raise_fault(7);
-                    else begin
-                        references_seen<=pass_reference_total[20:0]; reference_index<=0; clear_pair_index<=0;
-                        row<=0; beat<=0;
-                        if(reference_count==0 && skip_empty) next_tile();
-                        else if(reference_count==0) begin
-                            // No draws: a loaded attachment is already correct
-                            // in SDRAM. Only stored clears are written, as
-                            // constants, without touching tile RAM.
-                            store_constant<=1; xfer_color<=clear_color_enable;
-                            xfer_depth<=clear_depth_enable && !depth_discard;
-                            transfer_depth<=!clear_color_enable;
-                            if(clear_color_enable || (clear_depth_enable && !depth_discard)) state<=S_STORE_CMD;
-                            else next_tile();
-                        end else begin
-                            // Loaded attachments burst-load; cleared ones need
-                            // TILE_INIT only until a store has cleared them.
-                            store_constant<=0;
-                            xfer_color<=!clear_color_enable; xfer_depth<=!clear_depth_enable;
-                            transfer_depth<=clear_color_enable;
-                            if((clear_color_enable || clear_depth_enable) && !tile_ram_clear[draw_set]) state<=S_TILE_INIT;
-                            else if(clear_color_enable && clear_depth_enable) state<=S_REF_CMD;
-                            else state<=S_LOAD_CMD;
-                        end
-                    end
-                end
-                S_TILE_INIT: begin
-                    if(clear_pair_index==511) begin
-                        if(clear_color_enable && clear_depth_enable) state<=S_REF_CMD; else state<=S_LOAD_CMD;
-                    end else clear_pair_index<=clear_pair_index+1'b1;
-                end
-                // Only this LOAD's own handshake: while the store engine owns
-                // client 3, its accepted commands must not advance the load.
-                S_LOAD_CMD: if(mem_cmd_ready[3] && mem3_outstanding==0 && !st_busy) begin beat<=0; state<=S_LOAD_DATA; end
-                S_LOAD_DATA: if(mem_r_valid[3]) begin
-                    beat<=beat+1;
-                    if(mem_r_last[3]) state<=S_LOAD_DONE;
-                end
-                S_LOAD_DONE: if(mem_done[3]) begin
-                    if(xfer_last) state<=S_REF_CMD;
-                    else begin next_transfer(); state<=S_LOAD_CMD; end
-                end
-                S_REF_CMD: if(mem_cmd_ready[2]) begin beat<=0; state<=S_REF_DATA; end
-                S_REF_DATA: if(mem_r_valid[2]) begin
-                    beat<=beat+1;
-                    if(mem_r_last[2]) state<=S_REF_DONE;
-                end
-                S_REF_DONE: if(mem_done[2]) state<=S_RECORD_CMD;
-                S_REF_BUFFER: state<=S_RECORD_CMD;
-                S_RECORD_CMD: if(mem_cmd_ready[2]) begin
-                    record_address<=record_address+23'd64; record_words<=record_words-record_burst;
-                    state<=S_RECORD_DATA;
-                end
-                S_RECORD_DATA: if(mem_r_valid[2] && mem_r_last[2]) state<=S_RECORD_DONE;
-                S_RECORD_DONE: if(mem_done[2]) state<=record_words!=0 ? S_RECORD_CMD : S_SETUP;
-                S_SETUP: if(setup_finished && !setup_next) begin
-                    if(setup_bad) raise_fault(6);
-                    else if(setup_draw) state<=S_DRAW_START;
-                    else finish_reference();
-                end
-                S_DRAW_START: if(tile_cmd_ready) state<=S_DRAW_WAIT;
-                S_DRAW_WAIT: if(tile_done || !tile_busy) begin
-                    if(setup_more) begin setup_next<=1; state<=S_SETUP; end
-                    else finish_reference();
-                end
-                // Hand the finished tile to the store engine once it is free,
-                // and draw the next tile in the other attachment set.
-                S_STORE_CMD: if(!st_busy) begin
-                    st_state<=ST_CMD; st_set<=draw_set; st_constant<=store_constant;
-                    st_transfer_depth<=transfer_depth; st_xfer_color<=xfer_color; st_xfer_depth<=xfer_depth;
-                    st_row<=0; st_beat<=0; st_tile_x<=tile_x_index; st_tile_y<=tile_y_index;
-                    if(!store_constant) draw_set<=!draw_set;
-                    next_tile();
-                end
-                S_PASS_DRAIN: if(mem3_outstanding==0 && !st_busy) begin
-                    color_valid[target_id]<=1; depth_valid<=!depth_discard && (!skip_empty || depth_keep); pass_active<=0;
-                    complete_command();
                 end
                 S_REPLY: if(response_ready) begin
                     // A deferred PRESENT reply has no current command to retire.
@@ -1356,6 +1288,97 @@ module nano_gpu_core #(
                 end
                 S_FAULT: begin end
                 default: raise_fault(9);
+                endcase
+                // The running pass. After the executor's case, so a pass fault
+                // wins over a command retiring on the same edge.
+                case(pstate)
+                S_ENTRY_CMD: if(mem_cmd_ready[2]) begin pbeat<=0; pstate<=S_ENTRY_DATA; end
+                S_ENTRY_DATA: if(mem_r_valid[2]) begin
+                    if(pbeat==0) list_address<=mem_r_data[64 +:23]; else reference_count<=mem_r_data[64 +:21];
+                    if((pbeat==0 && |mem_r_data[64+23 +:9]) || (pbeat==1 && |mem_r_data[64+21 +:11])) raise_fault(6);
+                    pbeat<=pbeat+1; if(mem_r_last[2]) pstate<=S_ENTRY_DONE;
+                end
+                S_ENTRY_DONE: if(mem_done[2]) begin
+                    if((reference_count==0 && list_address!=0) || reference_count>21'd1048576 || pass_reference_total>22'd1048576 ||
+                       (reference_count!=0 && !valid_heap({9'd0,list_address},{10'd0,reference_count,2'b0},1))) raise_fault(7);
+                    else begin
+                        references_seen<=pass_reference_total[20:0]; reference_index<=0; clear_pair_index<=0;
+                        row<=0; pbeat<=0;
+                        if(reference_count==0 && skip_empty) next_tile();
+                        else if(reference_count==0) begin
+                            // No draws: a loaded attachment is already correct
+                            // in SDRAM. Only stored clears are written, as
+                            // constants, without touching tile RAM.
+                            store_constant<=1; xfer_color<=clear_color_enable;
+                            xfer_depth<=clear_depth_enable && !depth_discard;
+                            transfer_depth<=!clear_color_enable;
+                            if(clear_color_enable || (clear_depth_enable && !depth_discard)) pstate<=S_STORE_CMD;
+                            else next_tile();
+                        end else begin
+                            // Loaded attachments burst-load; cleared ones need
+                            // TILE_INIT only until a store has cleared them.
+                            store_constant<=0;
+                            xfer_color<=!clear_color_enable; xfer_depth<=!clear_depth_enable;
+                            transfer_depth<=clear_color_enable;
+                            if((clear_color_enable || clear_depth_enable) && !tile_ram_clear[draw_set]) pstate<=S_TILE_INIT;
+                            else if(clear_color_enable && clear_depth_enable) pstate<=S_REF_CMD;
+                            else pstate<=S_LOAD_CMD;
+                        end
+                    end
+                end
+                S_TILE_INIT: begin
+                    if(clear_pair_index==511) begin
+                        if(clear_color_enable && clear_depth_enable) pstate<=S_REF_CMD; else pstate<=S_LOAD_CMD;
+                    end else clear_pair_index<=clear_pair_index+1'b1;
+                end
+                // Only this LOAD's own handshake: while the store engine owns
+                // client 3, its accepted commands must not advance the load.
+                S_LOAD_CMD: if(mem_cmd_ready[3] && mem3_outstanding==0 && !st_busy) begin pbeat<=0; pstate<=S_LOAD_DATA; end
+                S_LOAD_DATA: if(mem_r_valid[3]) begin
+                    pbeat<=pbeat+1;
+                    if(mem_r_last[3]) pstate<=S_LOAD_DONE;
+                end
+                S_LOAD_DONE: if(mem_done[3]) begin
+                    if(xfer_last) pstate<=S_REF_CMD;
+                    else begin next_transfer(); pstate<=S_LOAD_CMD; end
+                end
+                S_REF_CMD: if(mem_cmd_ready[2]) begin pbeat<=0; pstate<=S_REF_DATA; end
+                S_REF_DATA: if(mem_r_valid[2]) begin
+                    pbeat<=pbeat+1;
+                    if(mem_r_last[2]) pstate<=S_REF_DONE;
+                end
+                S_REF_DONE: if(mem_done[2]) pstate<=S_RECORD_CMD;
+                S_REF_BUFFER: pstate<=S_RECORD_CMD;
+                S_RECORD_CMD: if(mem_cmd_ready[2]) begin
+                    record_address<=record_address+23'd64; record_words<=record_words-record_burst;
+                    pstate<=S_RECORD_DATA;
+                end
+                S_RECORD_DATA: if(mem_r_valid[2] && mem_r_last[2]) pstate<=S_RECORD_DONE;
+                S_RECORD_DONE: if(mem_done[2]) pstate<=record_words!=0 ? S_RECORD_CMD : S_SETUP;
+                S_SETUP: if(setup_finished && !setup_next) begin
+                    if(setup_bad) raise_fault(6);
+                    else if(setup_draw) pstate<=S_DRAW_START;
+                    else finish_reference();
+                end
+                S_DRAW_START: if(tile_cmd_ready) pstate<=S_DRAW_WAIT;
+                S_DRAW_WAIT: if(tile_done || !tile_busy) begin
+                    if(setup_more) begin setup_next<=1; pstate<=S_SETUP; end
+                    else finish_reference();
+                end
+                // Hand the finished tile to the store engine once it is free,
+                // and draw the next tile in the other attachment set.
+                S_STORE_CMD: if(!st_busy) begin
+                    st_state<=ST_CMD; st_set<=draw_set; st_constant<=store_constant;
+                    st_transfer_depth<=transfer_depth; st_xfer_color<=xfer_color; st_xfer_depth<=xfer_depth;
+                    st_row<=0; st_beat<=0; st_tile_x<=tile_x_index; st_tile_y<=tile_y_index;
+                    if(!store_constant) draw_set<=!draw_set;
+                    next_tile();
+                end
+                S_PASS_DRAIN: if(mem3_outstanding==0 && !st_busy) begin
+                    color_valid[target_id]<=1; depth_valid<=!depth_discard && (!skip_empty || depth_keep); pass_active<=0;
+                    pstate<=S_IDLE;
+                end
+                default: begin end
                 endcase
             end
         end

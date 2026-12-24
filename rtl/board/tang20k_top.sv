@@ -114,8 +114,8 @@ module tang20k_top (
     always @(negedge core_clk) dq_captured<=IO_sdram_dq;
     wire [15:0] rgb;
     wire hs,vs,de,pixel_ce;
-    // 201.7 us power-up, refresh every 15.49 us; sweep-chosen (GPU_ARCHITECTURE.md section 12).
-    nano_gpu_core #(.POWERUP_CYCLES(11800),.REFRESH_INTERVAL(906),
+    // 205.1 us power-up, refresh every 15.52 us; sweep-chosen (docs/hardware/compact-records.md).
+    nano_gpu_core #(.POWERUP_CYCLES(12000),.REFRESH_INTERVAL(908),
         .CORE_HZ(58500000),.PIXEL_DIVIDER(2),.HOST_DIVIDER_METADATA(0),.EXTERNAL_PIXEL_TICK(1)) core (
         .clk(core_clk),.reset(reset),.host_clk(gpu_hclk),.abort_request(gpu_abort),
         .pixel_advance(pixel_advance),

@@ -186,7 +186,9 @@ module nano_sdram_service #(
     reg [1:0] w_bank;
     reg [OWNER_BITS-1:0] w_owner;
     reg w_slot, w_last;
-    wire turn_ok = turnaround == 0 || last_write_dir == request_write;
+    // turnaround starts only when the last read capture ends, so a WRITE must
+    // also wait for reads still in flight (another client's, or a row hit).
+    wire turn_ok = (turnaround == 0 && !(request_write && read_in_flight)) || last_write_dir == request_write;
     // A released transaction may still own the data bus or the payload RAM
     // read port. A WRITE waits for every released read (captures and response
     // stream); a READ waits for released write beats and for an older read's

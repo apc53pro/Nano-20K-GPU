@@ -173,8 +173,8 @@ def main():
         "-Wno-fatal", "-CFLAGS", shlex.join(cflags), "-o", output.as_posix()]
     if ldflags: command += ["-LDFLAGS", shlex.join(ldflags)]
     if args.board_core:
-        command += ["-GCORE_HZ=58500000", "-GPIXEL_DIVIDER=2", "-GEXTERNAL_PIXEL_TICK=1", "-GPOWERUP_CYCLES=11800",
-                    "-GREFRESH_INTERVAL=906", "-GHOST_DIVIDER_METADATA=0"]
+        command += ["-GCORE_HZ=58500000", "-GPIXEL_DIVIDER=2", "-GEXTERNAL_PIXEL_TICK=1", "-GPOWERUP_CYCLES=12000",
+                    "-GREFRESH_INTERVAL=908", "-GHOST_DIVIDER_METADATA=0"]
     command += [path.as_posix() for path in rtl + cpp]
     print("Building Verilator GPU from functional RTL...", flush=True)
     run(command, build / "verilator-build.log")

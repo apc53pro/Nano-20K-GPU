@@ -88,3 +88,45 @@ out-of-range memory access.
 - A sprite whose source runs past its texture is clamped by the texture unit
   instead of faulting.
 - Rectangle edges may be fractional; they follow the pixel-center rule.
+
+## Uploads during a pass
+
+`DRAW_PASS` retires as soon as its descriptor is accepted. While the pass
+draws:
+
+- a `WRITE_HEAP` runs if bit 31 of its length word is set, and otherwise waits
+  for the pass to end;
+- one `PRESENT` of the pass's own target is accepted. It swaps at the first
+  vertical blank after the pass ends, and marked uploads keep running;
+- every other command waits, so `FENCE` still means "the pass has ended".
+
+`completed_sequence` stays at the last command before the pass until it ends.
+
+The mark is a promise that the running pass reads none of the written bytes.
+Software therefore needs two banks for records, reference lists, the tile
+table and the descriptor. Breaking the promise can give a wrong picture or a
+record fault, never an access outside the heap.
+
+A fault or abort in either the pass or an upload stops both, as before.
+
+## Measured (2026-12-24)
+
+Complete `tang20k_top`, Gowin V1.9.8.11, 58.5 MHz core, current board pins and
+timing constraints. Nothing has run on the board.
+
+| Build | Logic cells | BSRAM | Core clock reached |
+|---|---|---|---|
+| Published image (320-byte records) | 19,620 (95%) | 42 | 58.7 MHz |
+| Compact records | 16,340 to 16,421 (79-80%) | 40 | 57.8, 59.4, 65.8 MHz |
+| Compact records and overlap | 16,205 to 16,452 (79-80%) | 40 | 59.2, 60.2, 63.3 MHz |
+
+Committed constants: `POWERUP_CYCLES` 12000, `REFRESH_INTERVAL` 908 (16,205
+cells, 63.3 MHz with place/route options 2/2).
+
+Simulated GPU time per frame, uploads included:
+
+| Scene | 320-byte records | Compact | Compact and overlap |
+|---|---|---|---|
+| MC10 turning | 52.0 ms | 31.3 ms | 29.2 ms |
+| HL1 c1a0 | 38.9 ms | 27.2 ms | 25.3 ms |
+| DRIVE LAB market | 54.2 ms | 43.0 ms | 40.3 ms |
