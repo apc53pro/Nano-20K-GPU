@@ -190,7 +190,8 @@ module nano_gpu_core #(
     wire [15:0] draw_key_color, draw_pitch;
     wire [20:0] draw_texture_base;
     wire [3:0] draw_texture_width, draw_texture_height;
-    wire draw_pitch_given;
+    wire draw_pitch_given, draw_repeat_u, draw_repeat_v, draw_adds_color;
+    wire [1:0] draw_blend; wire [4:0] draw_opacity; wire [23:0] draw_added_color;
     wire [9:0] draw_x0, draw_y0; wire [10:0] draw_x1, draw_y1;
     wire [4:0] draw_span_x, draw_span_y;
     wire [9:0] draw_source_x, draw_first_x, draw_second_x;
@@ -1366,14 +1367,23 @@ module nano_gpu_core #(
                     else if(setup_draw) pstate<=S_DRAW_START;
                     else finish_reference();
                 end
+`ifdef GPU_PREFETCH
+                // The renderer keeps its own copy of the draw, so the next
+                // triangle or reference is prepared while it works.
+                S_DRAW_START: if(tile_cmd_ready) begin
+                    if(setup_more) begin setup_next<=1; pstate<=S_SETUP; end
+                    else finish_reference();
+                end
+`else
                 S_DRAW_START: if(tile_cmd_ready) pstate<=S_DRAW_WAIT;
+`endif
                 S_DRAW_WAIT: if(tile_done || !tile_busy) begin
                     if(setup_more) begin setup_next<=1; pstate<=S_SETUP; end
                     else finish_reference();
                 end
                 // Hand the finished tile to the store engine once it is free,
                 // and draw the next tile in the other attachment set.
-                S_STORE_CMD: if(!st_busy) begin
+                S_STORE_CMD: if(!st_busy && !tile_busy) begin
                     st_state<=ST_CMD; st_set<=draw_set; st_constant<=store_constant;
                     st_transfer_depth<=transfer_depth; st_xfer_color<=xfer_color; st_xfer_depth<=xfer_depth;
                     st_row<=0; st_beat<=0; st_tile_x<=tile_x_index; st_tile_y<=tile_y_index;
@@ -1454,31 +1464,42 @@ module nano_gpu_core #(
         .key_enable(draw_key_enable),.depth_func(draw_depth_func),.color(draw_color),
         .constant_depth(draw_constant_depth),.key_color(draw_key_color),
         .texture_base(draw_texture_base),.texture_width(draw_texture_width),.texture_height(draw_texture_height),
-        .texture_pitch(draw_pitch),.pitch_given(draw_pitch_given),.repeat_u(tex_cfg_repeat_u),.repeat_v(tex_cfg_repeat_v),
+        .texture_pitch(draw_pitch),.pitch_given(draw_pitch_given),.repeat_u(draw_repeat_u),.repeat_v(draw_repeat_v),
         .window_x0(draw_x0),.window_x1(draw_x1),.window_y0(draw_y0),.window_y1(draw_y1),
         .span_x(draw_span_x),.span_y(draw_span_y),.source_x(draw_source_x),.source_y(draw_source_y),
         .first_x(draw_first_x),.first_y(draw_first_y),.second_x(draw_second_x),.second_y(draw_second_y),
+        .blend(draw_blend),.opacity(draw_opacity),.added_color(draw_added_color),.adds_color(draw_adds_color),
         .edge_a(draw_edge_a),.edge_b(draw_edge_b),.edge_we(draw_edge_we),.edge_index(draw_edge_index),.edge_value(draw_edge_value),
         .plane_we(draw_plane_we),.plane_index(draw_plane_index),.plane_slot(draw_plane_slot),.plane_value(draw_plane_value));
     // Sizes above 2^10 decode to zero, which the texture unit rejects.
-    assign tex_cfg_base={draw_texture_base,2'b0};
-    assign tex_cfg_width=11'd1<<draw_texture_width;
-    assign tex_cfg_height=11'd1<<draw_texture_height;
-    assign tex_cfg_pitch=draw_pitch_given ? {5'd0,draw_pitch,2'b0} : {11'd0,tex_cfg_width,1'b0};
+`ifdef GPU_PREFETCH
+    reg [47:0] texture_held;
+    always @(posedge clk) if(tile_cmd_valid&&tile_cmd_ready)
+        texture_held<={draw_repeat_u,draw_repeat_v,draw_pitch_given,draw_pitch,draw_texture_height,draw_texture_width,draw_texture_base};
+`else
+    wire [47:0] texture_held={draw_repeat_u,draw_repeat_v,draw_pitch_given,draw_pitch,draw_texture_height,draw_texture_width,draw_texture_base};
+`endif
+    assign tex_cfg_base={texture_held[20:0],2'b0};
+    assign tex_cfg_width=11'd1<<texture_held[24:21];
+    assign tex_cfg_height=11'd1<<texture_held[28:25];
+    assign tex_cfg_pitch=texture_held[45] ? {5'd0,texture_held[44:29],2'b0} : {11'd0,tex_cfg_width,1'b0};
+    assign tex_cfg_repeat_v=texture_held[46];
+    assign tex_cfg_repeat_u=texture_held[47];
 `ifndef SYNTHESIS
     always @(posedge clk) if(texture_reset!==renderer_reset&&!reset)
         $fatal(1,"texture reset copy differs");
 `endif
     nano_tile_renderer tile_renderer (
         .clk(clk),.reset(reset||renderer_reset),
-        .kind(draw_kind),.textured(draw_textured),.corner_colors(draw_corner_colors),
-        .color_write(draw_color_write),.depth_test(draw_depth_test),.depth_write(draw_depth_write),
-        .key_enable(draw_key_enable),.depth_func(draw_depth_func),.constant_color(draw_color),
-        .constant_depth(draw_constant_depth),.key_color(draw_key_color),
-        .window_x0(draw_x0),.window_x1(draw_x1),.window_y0(draw_y0),.window_y1(draw_y1),
-        .span_x(draw_span_x),.span_y(draw_span_y),.point_source_x(draw_source_x),.point_source_y(draw_source_y),
-        .first_x(draw_first_x),.first_y(draw_first_y),.second_x(draw_second_x),.second_y(draw_second_y),
-        .edge_a(draw_edge_a),.edge_b(draw_edge_b),.edge_we(draw_edge_we),.edge_index(draw_edge_index),.edge_value(draw_edge_value),
+        .in_kind(draw_kind),.in_textured(draw_textured),.in_corner_colors(draw_corner_colors),
+        .in_color_write(draw_color_write),.in_depth_test(draw_depth_test),.in_depth_write(draw_depth_write),
+        .in_key_enable(draw_key_enable),.in_depth_func(draw_depth_func),.in_constant_color(draw_color),
+        .in_constant_depth(draw_constant_depth),.in_key_color(draw_key_color),
+        .in_window_x0(draw_x0),.in_window_x1(draw_x1),.in_window_y0(draw_y0),.in_window_y1(draw_y1),
+        .in_span_x(draw_span_x),.in_span_y(draw_span_y),.in_point_source_x(draw_source_x),.in_point_source_y(draw_source_y),
+        .in_first_x(draw_first_x),.in_first_y(draw_first_y),.in_second_x(draw_second_x),.in_second_y(draw_second_y),
+        .in_blend(draw_blend),.in_opacity(draw_opacity),.in_added_color(draw_added_color),.in_adds_color(draw_adds_color),
+        .in_edge_a(draw_edge_a),.in_edge_b(draw_edge_b),.edge_we(draw_edge_we),.edge_index(draw_edge_index),.edge_value(draw_edge_value),
         .plane_we(draw_plane_we),.plane_index(draw_plane_index),.plane_slot(draw_plane_slot),.plane_value(draw_plane_value),
         .cmd_valid(tile_cmd_valid),.cmd_ready(tile_cmd_ready),
         .busy(tile_busy),.done(tile_done),.fault(tile_fault),

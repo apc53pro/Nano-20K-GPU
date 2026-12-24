@@ -31,6 +31,7 @@ module nano_fragment_coordinate_skid_case #(parameter COORD_BITS=32)(output reg 
  assign tex_rsp_valid=response_count!=0&&response_gate;
  assign tex_rsp_tag=response_tag[response_head];
  assign tex_rsp_texel=response_color[response_head];
+ wire [23:0] added_color=24'd0;
  nano_fragment_pipeline #(.COORD_BITS(COORD_BITS)) dut(.*);
 
  function automatic signed [31:0] coordinate;

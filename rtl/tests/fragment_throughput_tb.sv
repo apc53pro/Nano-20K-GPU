@@ -13,6 +13,7 @@ module nano_fragment_throughput_tb;
  reg[6:0]rv=0;reg[5:0]rt[0:6];reg[15:0]rd[0:6];
  assign tex_rsp_valid=rv[6];assign tex_rsp_tag=rt[6];assign tex_rsp_texel=rd[6];
  assign tex_req_ready=!rv[6]||tex_rsp_ready;
+ wire [23:0] added_color=24'd0;
  nano_fragment_pipeline dut(.*);
  integer j,got=0,run=0,maxrun=0,accept_run=0,max_accept=0;
  always@(posedge clk)begin

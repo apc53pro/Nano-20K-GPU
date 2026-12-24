@@ -11,6 +11,21 @@
 // One signed 44x16 multiplier, one accumulator and one radix-four divider do
 // all arithmetic. An issue at clock t loads operands at t+1, the product at
 // t+2 and the accumulator at t+3, where its action reads the settled result.
+`ifdef GPU_OPACITY
+ `define GPU_BLEND
+`endif
+`ifdef GPU_ADDITIVE
+ `define GPU_BLEND
+`endif
+`ifdef GPU_DARKEN
+ `define GPU_BLEND
+`endif
+`ifdef GPU_BLEND
+ `define GPU_EFFECTS
+`endif
+`ifdef GPU_ADDED
+ `define GPU_EFFECTS
+`endif
 module nano_record_setup (
     input wire clk, input wire reset,
     input wire begin_record,              // pulse before the first word
@@ -27,6 +42,9 @@ module nano_record_setup (
     output reg [20:0] texture_base, output reg [3:0] texture_width, output reg [3:0] texture_height,
     output reg [15:0] texture_pitch, output reg pitch_given,
     output reg repeat_u, output reg repeat_v,
+    // Effects word: 23:0 added color, 28:24 opacity 0..16, 30:29 blend
+    // (0 replace, 1 opacity, 2 additive, 3 darken).
+    output reg [1:0] blend, output reg [4:0] opacity, output reg [23:0] added_color, output reg adds_color,
     // Clipped window: first pixel and end (exclusive).
     output reg [9:0] window_x0, output reg [10:0] window_x1,
     output reg [9:0] window_y0, output reg [10:0] window_y1,
@@ -43,7 +61,8 @@ module nano_record_setup (
     output wire [53:0] plane_value
 );
     // ---------------------------------------------------------------- reader
-    localparam [2:0] W_HEAD=0, W_SCISSOR0=1, W_SCISSOR1=2, W_TEXTURE=3, W_KEY=4, W_POINT=5, W_VALUE=6;
+    localparam [2:0] W_HEAD=0, W_SCISSOR0=1, W_SCISSOR1=2, W_TEXTURE=3, W_KEY=4, W_POINT=5, W_VALUE=6, W_EFFECT=7;
+    reg effects;
     reg [2:0] wanted;
     reg [1:0] points_left;
     reg first_point, second_point;
@@ -66,6 +85,7 @@ module nano_record_setup (
         if(reset||begin_record) begin
             wanted<=W_HEAD; malformed<=0; loaded<=0; points_ready<=0; align_points<=0;
             value_count<=0; first_point<=1; second_point<=0;
+            effects<=0; blend<=0; opacity<=5'd16; added_color<=0; adds_color<=0;
         end else begin
             align_points<=0;
             if(align_points) points_ready<=1;
@@ -106,14 +126,31 @@ module nano_record_setup (
                         if((word_data[15]||word_data[30])&&!has_depth) malformed<=1;
                     end else if(second_point) begin
                         depth_func<=word_data[15:14]; cull<=word_data[30];
+`ifdef GPU_EFFECTS
+                        effects<=word_data[31];
+                        if(&word_data[15:14]) malformed<=1;
+`else
                         if((&word_data[15:14])||word_data[31]) malformed<=1;
+`endif
                     end else if((|word_data[15:14])||(|word_data[31:30])) malformed<=1;
                     points_left<=points_left-2'd1;
                     if(points_left==0) begin
-                        wanted<=W_VALUE;
+                        wanted<=(second_point?word_data[31]:effects)?W_EFFECT:W_VALUE;
                         // Four points fill the ring; fewer move down once more.
                         if(two) points_ready<=1; else align_points<=1;
                     end
+                end
+                W_EFFECT: begin
+`ifdef GPU_EFFECTS
+                    wanted<=W_VALUE;
+                    if(word_data[31]||word_data[28:24]>5'd16) malformed<=1;
+ `ifdef GPU_BLEND
+                    blend<=word_data[30:29]; opacity<=word_data[28:24];
+ `endif
+ `ifdef GPU_ADDED
+                    added_color<=word_data[23:0]; adds_color<=textured&&corner_colors&&(|word_data[23:0]);
+ `endif
+`endif
                 end
                 default: begin
                     value_count<=value_count+5'd1;
@@ -143,7 +180,14 @@ module nano_record_setup (
     reg [4:0] step;
     reg [1:0] ring;
     reg pass, reject;
-    reg [2:0] job;
+    // Planes: 0 z, 1..3 r g b, 4 q, 5 u, 6 v, 7 amount of added color.
+`ifdef GPU_ADDED
+    localparam integer JOB_BITS=4;
+`else
+    localparam integer JOB_BITS=3;
+`endif
+    localparam [JOB_BITS-1:0] JOB_END=JOB_BITS==4?8:7;
+    reg [JOB_BITS-1:0] job;
     assign more=two&&!pass&&kind==0;
 
     // Current and following corner of the ring.
@@ -206,7 +250,7 @@ module nano_record_setup (
     reg [3:0] power;
     reg [6:0] act, act_q1, act_q2, act_q3;
     reg [2:0] tag_q1, tag_q2, tag_q3;        // edge or plane number
-    wire [2:0] tag=phase==P_EDGES?{1'b0,ring}:job;
+    wire [2:0] tag=phase==P_EDGES?{1'b0,ring}:job[2:0];
     reg scaled;                              // value word is mantissa and shift
     reg sign_x, sign_y;
     reg signed [43:0] mul_a_q; reg signed [15:0] mul_b_q;
@@ -214,8 +258,15 @@ module nano_record_setup (
     reg signed [57:0] acc;
     reg [47:0] hold;
     reg [42:0] quotient;
-    wire color_job=(job==1)||(job==2)||(job==3);
-    wire [7:0] color_byte=job[1]?(job[0]?value_word[23:16]:value_word[15:8]):value_word[7:0];
+`ifdef GPU_ADDED
+    wire amount_job=job==7;
+    wire last_color_job=adds_color?amount_job:job==3;
+`else
+    wire amount_job=1'b0;
+    wire last_color_job=job==3;
+`endif
+    wire color_job=(job==1)||(job==2)||(job==3)||amount_job;
+    wire [7:0] color_byte=amount_job?value_word[31:24]:job[1]?(job[0]?value_word[23:16]:value_word[15:8]):value_word[7:0];
     reg [43:0] mul_a;
     always @* begin
         case(a_source)
@@ -359,13 +410,15 @@ module nano_record_setup (
     end
     wire settled=!(|act_q1)&&!(|act_q2)&&!(|act_q3);
     // Jobs run in the order of their value words.
-    wire [2:0] first_job=has_depth?3'd0:(corner_colors?3'd1:(textured?3'd4:3'd7));
-    wire [2:0] next_job=(job==0)?(corner_colors?3'd1:(textured?3'd4:3'd7)):
-        ((job==3&&!textured)?3'd7:job+3'd1);
-    task automatic start_job(input [2:0] n);
+    wire [JOB_BITS-1:0] after_colors=textured?4:JOB_END;
+    wire [JOB_BITS-1:0] after_depth=corner_colors?1:after_colors;
+    wire [JOB_BITS-1:0] first_job=has_depth?0:after_depth;
+    wire [JOB_BITS-1:0] next_job=(job==0)?after_depth:last_color_job?after_colors:
+        (job==3)?7:(job==6)?JOB_END:job+1'b1;
+    task automatic start_job(input [JOB_BITS-1:0] n);
         begin
             job<=n; step<=0;
-            phase<=(n==7)?P_DRAIN:((n==0?!textured:n<4)?P_CORNER:P_PLANE);
+            phase<=(n==JOB_END)?P_DRAIN:((n==0?!textured:(n<4||n==7))?P_CORNER:P_PLANE);
         end
     endtask
 
@@ -446,7 +499,7 @@ module nano_record_setup (
             P_CORNER: begin
                 if((step==9||step==13)&&div_busy) step<=step;
                 if(step==18) begin
-                    if(job==0||job==3) value_pointer<=value_pointer+(two?5'd4:5'd3);
+                    if(job==0||last_color_job) value_pointer<=value_pointer+(two?5'd4:5'd3);
                     start_job(next_job);
                 end
             end

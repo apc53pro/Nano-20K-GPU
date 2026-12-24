@@ -17,6 +17,7 @@ module nano_fragment_conservative_ready_case #(parameter COORD_BITS=32)(output r
  reg[4:0]rsp_head=0,rsp_tail=0;reg[5:0]rsp_count=0;
  assign tex_rsp_valid=rsp_count!=0&&response_gate;
  assign tex_rsp_tag=rsp_tag[rsp_head];assign tex_rsp_texel=rsp_color[rsp_head];
+ wire [23:0] added_color=24'd0;
  nano_fragment_pipeline #(.COORD_BITS(COORD_BITS))dut(.*);
  reg[9:0]expected_address[0:255];reg[23:0]expected_depth[0:255];
  reg expected_write[0:255],expected_texture[0:255],requested_once[0:255];reg signed[31:0]expected_x[0:255],expected_y[0:255];

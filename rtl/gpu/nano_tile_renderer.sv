@@ -5,20 +5,36 @@
 // rectangle can accept two covered samples per edge after setup.
 // Textured fragments use a 64-context native-RAM pipeline with ordered
 // retirement. The RTL simulator supplies the authoritative cycle count.
+`ifdef GPU_OPACITY
+ `define GPU_BLEND
+`endif
+`ifdef GPU_ADDITIVE
+ `define GPU_BLEND
+`endif
+`ifdef GPU_DARKEN
+ `define GPU_BLEND
+`endif
+`ifdef GPU_BLEND
+ `define GPU_EFFECTS
+`endif
+`ifdef GPU_ADDED
+ `define GPU_EFFECTS
+`endif
 module nano_tile_renderer (
     input wire clk, input wire reset,
     // Drawing state, stable while a draw is active.
-    input wire [1:0] kind, input wire textured, input wire corner_colors,
-    input wire color_write, input wire depth_test, input wire depth_write,
-    input wire key_enable, input wire [1:0] depth_func,
-    input wire [23:0] constant_color, input wire [23:0] constant_depth, input wire [15:0] key_color,
-    input wire [9:0] window_x0, input wire [10:0] window_x1,
-    input wire [9:0] window_y0, input wire [10:0] window_y1,
-    input wire [4:0] span_x, input wire [4:0] span_y,
-    input wire [9:0] point_source_x, input wire [8:0] point_source_y,
-    input wire [9:0] first_x, input wire [8:0] first_y,
-    input wire [9:0] second_x, input wire [8:0] second_y,
-    input wire [44:0] edge_a, input wire [44:0] edge_b,
+    input wire [1:0] in_kind, input wire in_textured, input wire in_corner_colors,
+    input wire in_color_write, input wire in_depth_test, input wire in_depth_write,
+    input wire in_key_enable, input wire [1:0] in_depth_func,
+    input wire [23:0] in_constant_color, input wire [23:0] in_constant_depth, input wire [15:0] in_key_color,
+    input wire [9:0] in_window_x0, input wire [10:0] in_window_x1,
+    input wire [9:0] in_window_y0, input wire [10:0] in_window_y1,
+    input wire [4:0] in_span_x, input wire [4:0] in_span_y,
+    input wire [9:0] in_point_source_x, input wire [8:0] in_point_source_y,
+    input wire [9:0] in_first_x, input wire [8:0] in_first_y,
+    input wire [9:0] in_second_x, input wire [8:0] in_second_y,
+    input wire [1:0] in_blend, input wire [4:0] in_opacity, input wire [23:0] in_added_color, input wire in_adds_color,
+    input wire [44:0] in_edge_a, input wire [44:0] in_edge_b,
     input wire edge_we, input wire [1:0] edge_index, input wire [29:0] edge_value,
     input wire plane_we, input wire [2:0] plane_index, input wire [1:0] plane_slot,
     input wire [53:0] plane_value,
@@ -53,6 +69,108 @@ module nano_tile_renderer (
     input wire [15:0] tex_rsp_texel, input wire [5:0] tex_rsp_tag,
     input wire tex_fault
 );
+`ifdef GPU_PREFETCH
+    // The draw being rendered. The record setup works on the next one meanwhile:
+    // its edge values wait in edge_next_value and its planes in the other half of
+    // the plane memories, until this renderer accepts the command.
+    wire accept_draw=cmd_valid&&cmd_ready;
+    reg [1:0] kind;
+    reg textured;
+    reg corner_colors;
+    reg color_write;
+    reg depth_test;
+    reg depth_write;
+    reg key_enable;
+    reg [1:0] depth_func;
+    reg [23:0] constant_color;
+    reg [23:0] constant_depth;
+    reg [15:0] key_color;
+    reg [9:0] window_x0;
+    reg [10:0] window_x1;
+    reg [9:0] window_y0;
+    reg [10:0] window_y1;
+    reg [4:0] span_x;
+    reg [4:0] span_y;
+    reg [9:0] point_source_x;
+    reg [8:0] point_source_y;
+    reg [9:0] first_x;
+    reg [8:0] first_y;
+    reg [9:0] second_x;
+    reg [8:0] second_y;
+    reg [1:0] blend;
+    reg [4:0] opacity;
+    reg [23:0] added_color;
+    reg adds_color;
+    reg [44:0] edge_a;
+    reg [44:0] edge_b;
+    always @(posedge clk) if(accept_draw) begin
+        kind<=in_kind;
+        textured<=in_textured;
+        corner_colors<=in_corner_colors;
+        color_write<=in_color_write;
+        depth_test<=in_depth_test;
+        depth_write<=in_depth_write;
+        key_enable<=in_key_enable;
+        depth_func<=in_depth_func;
+        constant_color<=in_constant_color;
+        constant_depth<=in_constant_depth;
+        key_color<=in_key_color;
+        window_x0<=in_window_x0;
+        window_x1<=in_window_x1;
+        window_y0<=in_window_y0;
+        window_y1<=in_window_y1;
+        span_x<=in_span_x;
+        span_y<=in_span_y;
+        point_source_x<=in_point_source_x;
+        point_source_y<=in_point_source_y;
+        first_x<=in_first_x;
+        first_y<=in_first_y;
+        second_x<=in_second_x;
+        second_y<=in_second_y;
+        blend<=in_blend;
+        opacity<=in_opacity;
+        added_color<=in_added_color;
+        adds_color<=in_adds_color;
+        edge_a<=in_edge_a;
+        edge_b<=in_edge_b;
+    end
+    reg plane_bank;
+    always @(posedge clk) if(reset) plane_bank<=0; else if(accept_draw) plane_bank<=!plane_bank;
+    wire plane_write_bank=!plane_bank;
+    reg [29:0] edge_waiting [0:2];
+    always @(posedge clk) if(edge_we) edge_waiting[edge_index]<=edge_value;
+`else
+    wire [1:0] kind=in_kind;
+    wire textured=in_textured;
+    wire corner_colors=in_corner_colors;
+    wire color_write=in_color_write;
+    wire depth_test=in_depth_test;
+    wire depth_write=in_depth_write;
+    wire key_enable=in_key_enable;
+    wire [1:0] depth_func=in_depth_func;
+    wire [23:0] constant_color=in_constant_color;
+    wire [23:0] constant_depth=in_constant_depth;
+    wire [15:0] key_color=in_key_color;
+    wire [9:0] window_x0=in_window_x0;
+    wire [10:0] window_x1=in_window_x1;
+    wire [9:0] window_y0=in_window_y0;
+    wire [10:0] window_y1=in_window_y1;
+    wire [4:0] span_x=in_span_x;
+    wire [4:0] span_y=in_span_y;
+    wire [9:0] point_source_x=in_point_source_x;
+    wire [8:0] point_source_y=in_point_source_y;
+    wire [9:0] first_x=in_first_x;
+    wire [8:0] first_y=in_first_y;
+    wire [9:0] second_x=in_second_x;
+    wire [8:0] second_y=in_second_y;
+    wire [1:0] blend=in_blend;
+    wire [4:0] opacity=in_opacity;
+    wire [23:0] added_color=in_added_color;
+    wire adds_color=in_adds_color;
+    wire [44:0] edge_a=in_edge_a;
+    wire [44:0] edge_b=in_edge_b;
+    wire plane_bank=1'b0, plane_write_bank=1'b0;
+`endif
     localparam [3:0] IDLE=0, START=1, SEED_CAPTURE=2, CONFIG=3, RASTER=8,
         ROW_SKIP=9, RASTER_SKIP4=10, DRAIN=11, FAILED=12;
     reg [3:0] state /*verilator public_flat_rd*/;
@@ -77,9 +195,14 @@ module nano_tile_renderer (
     // triangle, so its value lies between the corner values even when the
     // stepping wraps outside. Order: z, r, g, b, q, u, v.
     function automatic integer plane_bits(input integer p);
-        plane_bits=p==0?42:(p<4?28:(p==4?40:45));
+        plane_bits=p==0?42:((p<4||p==7)?28:(p==4?40:45));
     endfunction
-    wire signed [53:0] plane_current [0:6];
+`ifdef GPU_ADDED
+    localparam integer PLANES=8, FACTOR_BITS=32;
+`else
+    localparam integer PLANES=7, FACTOR_BITS=24;
+`endif
+    wire signed [53:0] plane_current [0:PLANES-1];
     reg plane_load_row, plane_load;
     // Saturate before narrowing. The old generic quantizer built a 49-bit
     // rounded integer and comparison even though only D24 or RGB8 can escape.
@@ -143,13 +266,24 @@ module nano_tile_renderer (
         (|(~edge_inside&~rises));
     // An even x and a nonzero lookahead count guarantee the second sample is
     // in the same clipped row.
-    wire rectangle_pair=(kind==1)&&!x[0]&&(|remaining_x);
+`ifdef GPU_BLEND
+    wire blending=|blend;
+`else
+    wire blending=1'b0;
+`endif
+    wire rectangle_pair=(kind==1)&&!x[0]&&(|remaining_x)&&!blending;
     wire [9:0] sample_addr={y[4:0],x[4:0]};
     wire [23:0] sample_depth=(kind==0)?quantize_depth(plane_current[0][41:0]):constant_depth;
     wire [7:0] sample_r=quantize_color(plane_current[1][27:0]);
     wire [7:0] sample_g=quantize_color(plane_current[2][27:0]);
     wire [7:0] sample_b=quantize_color(plane_current[3][27:0]);
     wire [23:0] sample_color=corner_colors?{sample_b,sample_g,sample_r}:constant_color;
+`ifdef GPU_ADDED
+    wire [7:0] sample_amount=adds_color?quantize_color(plane_current[7][27:0]):8'd0;
+    wire [FACTOR_BITS-1:0] sample_factor={sample_amount,sample_color};
+`else
+    wire [FACTOR_BITS-1:0] sample_factor=sample_color;
+`endif
 
     reg pending,pending_pair;
     reg [9:0] pending_addr;
@@ -187,7 +321,8 @@ module nano_tile_renderer (
         $fatal(1,"parallel depth test differs");
 `endif
     wire ext_write=(state==IDLE)&&(|pix_we)&&!fault&&!reset;
-    wire color_primary_we=(ext_write&&pix_we[0])||(fast_commit&&color_write)||(fragment_color_write&&!fault&&!reset);
+    wire drawn_color=(fast_commit&&color_write)||(fragment_color_write&&!fault&&!reset);
+    wire color_primary_we=(ext_write&&pix_we[0])||(drawn_color&&!blending);
     wire depth_primary_we=(ext_write&&pix_we[1])||(fast_commit&&depth_write)||(fragment_depth_write&&!fault&&!reset);
     wire color_odd_extra=pair_odd_commit&&color_write;
     wire depth_odd_extra=pair_odd_commit&&depth_write;
@@ -204,10 +339,82 @@ module nano_tile_renderer (
     wire write_odd=pair_write||write_addr[0];
     // The paired rectangle shares the primary address and constant values.
     // Each pixel's depth outcome independently enables its color bank.
-    wire color_even_we=color_primary_we&&write_even;
-    wire color_odd_we=(color_primary_we&&write_odd)||color_odd_extra;
-    wire [15:0] color_even_data=pair_write?pix_color[15:0]:write_color;
-    wire [15:0] color_odd_data=pair_write?pix_color[31:16]:write_color;
+    // Blending: read the stored color of a finished pixel, mix, write it back.
+    // result = (new*A + old*B + 128) >> 8 per RGB565 channel, factors 0..256.
+    // A draw covers a pixel once and DRAIN empties this pipeline, so no pixel
+    // is read while an earlier result for it is still on its way.
+    wire blend_out, blend_busy;
+    wire [9:0] blend_address;
+    wire [15:0] blend_color;
+`ifdef GPU_BLEND
+ `ifdef GPU_OPACITY
+    localparam HAS_OPACITY=1;
+ `else
+    localparam HAS_OPACITY=0;
+ `endif
+ `ifdef GPU_ADDITIVE
+    localparam HAS_ADDITIVE=1;
+ `else
+    localparam HAS_ADDITIVE=0;
+ `endif
+ `ifdef GPU_DARKEN
+    localparam HAS_DARKEN=1;
+ `else
+    localparam HAS_DARKEN=0;
+ `endif
+    wire blend_in=blending&&drawn_color;
+    reg [4:0] blend_valid;
+    reg [9:0] blend_at [0:4];
+    reg [15:0] blend_new, blend_result;
+    assign blend_busy=|blend_valid; assign blend_out=blend_valid[4]&&!fault&&!reset;
+    assign blend_address=blend_at[4]; assign blend_color=blend_result;
+    wire [15:0] blend_old=blend_at[0][0]?ram_color[31:16]:ram_color[15:0];
+    wire additive=HAS_ADDITIVE&&(blend==2||!(HAS_OPACITY||HAS_DARKEN));
+    wire darken=HAS_DARKEN&&(blend==3||!(HAS_OPACITY||HAS_ADDITIVE));
+    wire [8:0] weight={opacity,4'd0};
+    wire [8:0] new_weight=darken?9'd0:weight;
+    wire [5:0] new_channel [0:2], old_channel [0:2];
+    wire [7:0] new_wide [0:2];
+    assign new_channel[0]={1'b0,blend_new[4:0]}; assign new_channel[1]=blend_new[10:5]; assign new_channel[2]={1'b0,blend_new[15:11]};
+    assign old_channel[0]={1'b0,blend_old[4:0]}; assign old_channel[1]=blend_old[10:5]; assign old_channel[2]={1'b0,blend_old[15:11]};
+    assign new_wide[0]={blend_new[4:0],blend_new[4:2]}; assign new_wide[1]={blend_new[10:5],blend_new[10:9]};
+    assign new_wide[2]={blend_new[15:11],blend_new[15:13]};
+    wire [15:0] mixed;
+    generate for(genvar c=0;c<3;c=c+1) begin:mix
+        localparam integer N=c==1?6:5, AT=c==0?0:(c==1?5:11);
+        wire [35:0] new_product, old_product;
+        if(HAS_OPACITY||HAS_ADDITIVE) begin:new_side
+            nano_mult18 m(.clk(clk),.ce(1'b1),.reset(reset),.a({12'd0,new_channel[c]}),.b({9'd0,new_weight}),.product(new_product));
+        end else begin:no_new assign new_product=0; end
+        if(HAS_OPACITY||HAS_DARKEN) begin:old_side
+            wire [8:0] old_weight=additive?9'd256:(darken?{1'b0,new_wide[c]}+{8'd0,new_wide[c][7]}:9'd256-weight);
+            nano_mult18 m(.clk(clk),.ce(1'b1),.reset(reset),.a({12'd0,old_channel[c]}),.b({9'd0,old_weight}),.product(old_product));
+        end else begin:kept
+            reg [5:0] k0,k1,k2;
+            always @(posedge clk) begin k0<=old_channel[c]; k1<=k0; k2<=k1; end
+            assign old_product={22'd0,k2,8'd0};
+        end
+        wire [15:0] sum=new_product[15:0]+old_product[15:0]+16'd128;
+        wire over=HAS_ADDITIVE&&(|sum[15:8+N]);
+        assign mixed[AT +:N]=sum[8 +:N]|{N{over}};
+    end endgenerate
+    always @(posedge clk) begin
+        if(reset||fault) blend_valid<=0; else blend_valid<={blend_valid[3:0],blend_in};
+        blend_at[0]<=write_addr; for(integer j=1;j<5;j=j+1) blend_at[j]<=blend_at[j-1];
+        blend_new<=write_color; blend_result<=mixed;
+    end
+    wire color_re=external_re||blend_in;
+    wire [9:0] color_raddr=state==IDLE?pix_raddr:write_addr;
+`else
+    assign blend_out=0; assign blend_busy=0; assign blend_address=0; assign blend_color=0;
+    wire color_re=external_re;
+    wire [9:0] color_raddr=read_addr;
+`endif
+    wire color_even_we=(color_primary_we&&write_even)||(blend_out&&!blend_address[0]);
+    wire color_odd_we=(color_primary_we&&write_odd)||color_odd_extra||(blend_out&&blend_address[0]);
+    wire [8:0] color_waddr=blend_out?blend_address[9:1]:write_addr[9:1];
+    wire [15:0] color_even_data=blend_out?blend_color:pair_write?pix_color[15:0]:write_color;
+    wire [15:0] color_odd_data=blend_out?blend_color:pair_write?pix_color[31:16]:write_color;
     wire depth_re=external_re||sample_re;
     always @(posedge clk)
         if(reset)depth_read_odd<=0;
@@ -234,16 +441,16 @@ module nano_tile_renderer (
         wire [15:0] color_even_out, color_odd_out;
         nano_sdp16 color_even_ram(.wclk(clk),.wce(1'b1),
             .we(drawing?color_even_we:(st_write&&st_we[0]&&st_write_even)),
-            .waddr({1'b0,drawing?write_addr[9:1]:st_addr[9:1]}),
+            .waddr({1'b0,drawing?color_waddr:st_addr[9:1]}),
             .wdata(drawing?color_even_data:st_color[15:0]),
-            .rclk(clk),.rce(1'b1),.re(drawing?external_re:st_re),
-            .raddr({1'b0,drawing?read_addr[9:1]:st_raddr[9:1]}),.reset_output(reset),.rdata(color_even_out));
+            .rclk(clk),.rce(1'b1),.re(drawing?color_re:st_re),
+            .raddr({1'b0,drawing?color_raddr[9:1]:st_raddr[9:1]}),.reset_output(reset),.rdata(color_even_out));
         nano_sdp16 color_odd_ram(.wclk(clk),.wce(1'b1),
             .we(drawing?color_odd_we:(st_write&&st_we[0]&&st_write_odd)),
-            .waddr({1'b0,drawing?write_addr[9:1]:st_addr[9:1]}),
+            .waddr({1'b0,drawing?color_waddr:st_addr[9:1]}),
             .wdata(drawing?color_odd_data:st_color_odd),
-            .rclk(clk),.rce(1'b1),.re(drawing?external_re:st_re),
-            .raddr({1'b0,drawing?read_addr[9:1]:st_raddr[9:1]}),.reset_output(reset),.rdata(color_odd_out));
+            .rclk(clk),.rce(1'b1),.re(drawing?color_re:st_re),
+            .raddr({1'b0,drawing?color_raddr[9:1]:st_raddr[9:1]}),.reset_output(reset),.rdata(color_odd_out));
         assign set_color[set]={color_odd_out,color_even_out};
         nano_sdp32 depth_even_ram(.wclk(clk),.wce(1'b1),
             .we(drawing?(depth_primary_we&&write_even):(st_write&&st_we[1]&&st_write_even)),
@@ -271,12 +478,12 @@ module nano_tile_renderer (
     assign tex_cfg_valid=(state==CONFIG)&&!fault&&!reset;
     // Valid reconstructed texels are signed16; sprite sources are signed12.
     // The standalone fragment interface retains its full signed32 default.
-    nano_fragment_pipeline #(.COORD_BITS(16),.PLANE_BITS(45)) fragments(.clk(clk),.reset(reset),
+    nano_fragment_pipeline #(.COORD_BITS(16),.PLANE_BITS(45),.FACTOR_BITS(FACTOR_BITS)) fragments(.clk(clk),.reset(reset),
         .color_write(color_write),.depth_test(depth_test),.depth_write(depth_write),.depth_func(depth_func),
         .key_enable(key_enable),.key_color(key_color),
         .in_valid(state==RASTER&&inside_sample&&need_texture&&!fault&&!reset),.in_ready(fragment_ready),
         .in_address(sample_addr),.in_depth(sample_depth),
-        .in_factor(sample_color),
+        .in_factor(sample_factor),.added_color(added_color),
         .in_u(plane_current[5][44:0]),.in_v(plane_current[6][44:0]),.in_q(plane_current[4][44:0]),
         .in_sprite(kind==3),.in_source_x({{20{source_x[11]}},source_x}),
         .in_source_y({{20{source_y[11]}},source_y}),.stored_depth(stored_depth),
@@ -329,17 +536,21 @@ module nano_tile_renderer (
         default: begin end
         endcase
     end
-    generate for(genvar c=0;c<7;c=c+1) begin:planes
+    generate for(genvar c=0;c<PLANES;c=c+1) begin:planes
         localparam integer BITS=plane_bits(c);
+        `ifdef GPU_PREFETCH
+        wire write_bank=plane_we&&plane_index==c&&!fault&&!reset;
+`else
         wire write_bank=plane_we&&plane_index==c&&(state==IDLE)&&!fault&&!reset;
+`endif
         wire read_bank=(kind==0)&&(state!=IDLE)&&(state!=FAILED);
         wire [31:0] data_lo,data_hi;
-        nano_sdp32 low_bank(.wclk(clk),.wce(1'b1),.we(write_bank),.waddr({7'd0,plane_slot}),.wdata(plane_value[31:0]),
-            .rclk(clk),.rce(1'b1),.re(read_bank),.raddr({7'd0,coefficient_read_address}),
+        nano_sdp32 low_bank(.wclk(clk),.wce(1'b1),.we(write_bank),.waddr({6'd0,plane_write_bank,plane_slot}),.wdata(plane_value[31:0]),
+            .rclk(clk),.rce(1'b1),.re(read_bank),.raddr({6'd0,plane_bank,coefficient_read_address}),
             .reset_output(reset),.rdata(data_lo));
         if(BITS>32) begin:wide
-            nano_sdp32 high_bank(.wclk(clk),.wce(1'b1),.we(write_bank),.waddr({7'd0,plane_slot}),.wdata({10'd0,plane_value[53:32]}),
-                .rclk(clk),.rce(1'b1),.re(read_bank),.raddr({7'd0,coefficient_read_address}),
+            nano_sdp32 high_bank(.wclk(clk),.wce(1'b1),.we(write_bank),.waddr({6'd0,plane_write_bank,plane_slot}),.wdata({10'd0,plane_value[53:32]}),
+                .rclk(clk),.rce(1'b1),.re(read_bank),.raddr({6'd0,plane_bank,coefficient_read_address}),
                 .reset_output(reset),.rdata(data_hi));
         end else begin:narrow assign data_hi=0; end
         wire [63:0] data={data_hi,data_lo};
@@ -408,7 +619,11 @@ module nano_tile_renderer (
             pending_pair<=0;pending_addr<=0;pending_depth<=0;pending_color<=0;
         end else begin
             done<=0; pending<=0; pix_rvalid<=external_re;
+`ifdef GPU_PREFETCH
+            if(state==START) for(integer j=0;j<3;j=j+1) begin edge_row[j]<=edge_waiting[j]; edge_current[j]<=edge_waiting[j]; end
+`else
             if(edge_we) begin edge_row[edge_index]<=edge_value; edge_current[edge_index]<=edge_value; end
+`endif
             if(fault) state<=FAILED;
             else if((tex_flush&&busy)||tex_fault||fragment_fault) begin sticky_fault<=1;state<=FAILED;end
             else case(state)
@@ -444,7 +659,7 @@ module nano_tile_renderer (
                     else if(uncovered_batch) state<=RASTER_SKIP4;
                 end
             end
-            DRAIN: if(!fragment_busy&&!pending)begin state<=IDLE;done<=1;end
+            DRAIN: if(!fragment_busy&&!pending&&!blend_busy)begin state<=IDLE;done<=1;end
             FAILED: begin end
             default: begin state<=FAILED;sticky_fault<=1;end
             endcase

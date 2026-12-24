@@ -39,10 +39,12 @@ module tile_draw_unit (
     reg [1:0] state;
     reg next;
     integer draws=0;
+    wire [1:0] blend; wire [4:0] opacity; wire [23:0] added_color; wire adds_color;
     nano_record_setup setup(.pitch_given(),.texture_base(tex_cfg_base),.texture_width(tex_cfg_width),
         .texture_height(tex_cfg_height),.texture_pitch(tex_cfg_pitch),.repeat_u(tex_cfg_repeat_u),
         .repeat_v(tex_cfg_repeat_v),.bad(setup_bad),.*);
-    nano_tile_renderer renderer(.constant_color(color),.point_source_x(source_x),.point_source_y(source_y),
+    nano_tile_renderer renderer(.in_constant_color(color),.in_point_source_x(source_x),.in_point_source_y(source_y),
+        .in_blend(blend),.in_opacity(opacity),.in_added_color(added_color),.in_adds_color(adds_color),.in_kind(kind),.in_textured(textured),.in_corner_colors(corner_colors),.in_color_write(color_write),.in_depth_test(depth_test),.in_depth_write(depth_write),.in_key_enable(key_enable),.in_depth_func(depth_func),.in_constant_depth(constant_depth),.in_key_color(key_color),.in_window_x0(window_x0),.in_window_x1(window_x1),.in_window_y0(window_y0),.in_window_y1(window_y1),.in_span_x(span_x),.in_span_y(span_y),.in_first_x(first_x),.in_first_y(first_y),.in_second_x(second_x),.in_second_y(second_y),.in_edge_a(edge_a),.in_edge_b(edge_b),
         .cmd_valid(state==U_START),.busy(renderer_busy),.done(renderer_done),.tex_flush(1'b0),
         // Drawing stays in attachment set 0; the store port is unused.
         .draw_set(1'b0),.st_re(1'b0),.st_raddr(10'd0),.st_we(2'd0),.st_addr(10'd0),.st_write_pair(1'b0),
