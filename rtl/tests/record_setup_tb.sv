@@ -9,7 +9,7 @@ module nano_record_setup_tb;
  wire finished,draw,bad,more,edge_we,plane_we;
  wire[9:0]window_x0,window_y0;wire[10:0]window_x1,window_y1;wire[4:0]span_x,span_y;
  wire[44:0]edge_a,edge_b;wire[1:0]edge_index,plane_slot;wire[29:0]edge_value;wire[2:0]plane_index;wire[53:0]plane_value;
- nano_record_setup dut(.kind(),.textured(),.corner_colors(),.color_write(),.depth_test(),.depth_write(),
+ nano_record_setup dut(.blend(),.opacity(),.added_color(),.adds_color(),.kind(),.textured(),.corner_colors(),.color_write(),.depth_test(),.depth_write(),
   .key_enable(),.depth_func(),.color(),.constant_depth(),.key_color(),.texture_base(),.texture_width(),.texture_height(),
   .texture_pitch(),.pitch_given(),.repeat_u(),.repeat_v(),.source_x(),.source_y(),.first_x(),.first_y(),.second_x(),.second_y(),.*);
  reg[29:0]edges[0:2];reg[53:0]planes[0:27];reg[27:0]written;
