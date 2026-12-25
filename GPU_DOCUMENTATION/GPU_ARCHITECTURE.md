@@ -42,8 +42,11 @@ written to the board on 2026-12-24, and **the user reported that it works
 The repository programming image is now `5fe159b7…205dd9`, built from the current
 sources: the 67.5 MHz clock, **setup of the next triangle while one draws**
 (section 5), **blending** and **added color** (section 7). It has passed the
-build's gates and the simulations but **has not run on a board yet**; the
-board still runs `dc428694`, which is the fallback. It is built with Gowin EDA
+build's gates and the simulations. It was
+written to the board's SPI flash on 2026-12-24 with `make tang20k-flash`,
+verified, and loaded (status `0x6020`, user code `0xC04F`);
+**its behavior with the RP2350 is not yet reported**. `dc428694` is the
+fallback. It is built with Gowin EDA
 V1.9.8.11; `AGENTS.md` records that choice and the gate this flow cannot meet.
 Its build verifies every package pin and meets every required clock, with the
 core at 76.237 MHz Fmax against 67.5 MHz. It places **17,131/20,736 logic
@@ -2215,9 +2218,13 @@ The image (SHA-256 `5fe159b7…205dd9`) is the repository programming image
 `bitstreams/tangnano20k/nano-gpu.fs`, with its
 [functional report](../docs/hardware/tang20k-functional.json) and
 [programming-file check](../docs/hardware/tang20k-bitstream-check.json).
-**It has not been written to a board.** Gowin does not time the SDRAM pads,
-and the read window is 2.3 ns narrower than at 58.5 MHz (section 1), so only a
-board run can show that SDRAM reads work.
+It was
+written to the board's SPI flash on 2026-12-24 with `make tang20k-flash`,
+verified, and loaded (status `0x6020`, user code `0xC04F`).
+That shows the FPGA configured, not that it draws correctly: Gowin does not
+time the SDRAM pads, and the read window is 2.3 ns narrower than at 58.5 MHz
+(section 1), so only a run with the RP2350 can show that SDRAM reads work.
+**That result is not yet reported.**
 
 ## 13. Simulator, reference and performance evidence
 

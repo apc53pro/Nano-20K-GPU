@@ -1015,12 +1015,14 @@ Hz in capability offset 24.
 The repository programming image is **7,264,137 bytes**, SHA-256
 `5fe159b7ff67d7d69859751f3cd5a0a8f055ad56ed720ea3440613252f205dd9`: a
 67.5 MHz core, setup of the next draw while one draws, blending and added
-color (protocol 0.4, 2026-12-24), built with V1.9.8.11 at 1/2. **It has not
-run on a board yet.** It accepts the 0.4 firmware and programs unchanged.
+color (protocol 0.4, 2026-12-24), built with V1.9.8.11 at 1/2. **The board
+holds it** since 2026-12-24 (written with `make tang20k-flash`, verified;
+status `0x6020`, user code `0xC04F`); its behavior with the RP2350 is not yet
+reported. It accepts the 0.4 firmware and programs unchanged.
 
 The image before it (`dc428694…ef5d35`, commit `83d9a37`) brought compact
-records and uploads during a pass at 58.5 MHz, built the same way. **The board
-runs it** since 2026-12-24 (written with `make
+records and uploads during a pass at 58.5 MHz, built the same way. It was on the
+board before, since 2026-12-24 (written with `make
 tang20k-flash`, verified; status `0x6020`, user code `0x7738`), and
 the user reported that it works 100% with the 0.4 firmware and programs, so it is the fallback. The image before that (`9d7f2714…167c47`,
 protocol 0.3, from commit `b1ca259`) needs its 0.3 firmware. The
