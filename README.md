@@ -67,8 +67,8 @@ highlights. In simulation, recorded game frames draw 22 to 32% faster.
 
 **The current image was written to the board on 2026-12-24, and the user
 reported on 2026-12-25 that it works** with the RP2350. The
-MPC-2350 draw SDK can now send blending and added color, but no board run of
-them is reported yet, so those have run only in simulation. The image
+MPC-2350 draw SDK can send blending and added color, and the user reported that
+its color check of them passes on the board. The image
 was built with **Gowin
 EDA V1.9.8.11** at placement option 1 and routing option 2 (`make tang20k`).
 The open-source flow's image failed the host address latch on the board, and

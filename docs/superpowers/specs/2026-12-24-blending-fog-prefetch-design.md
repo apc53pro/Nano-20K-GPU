@@ -3,8 +3,8 @@
 Status: built on 2026-12-24 with every feature permanent (the macros are gone),
 at a 67.5 MHz core clock. The board gates and simulations pass; it was flashed
 the same day, and the user reported on 2026-12-25 that it works. The MPC-2350
-draw SDK can send the effects since 2026-12-25, with no board run of them
-reported yet. The numbers
+draw SDK can send the effects since 2026-12-25, and the user reported that its
+color check passes on the board. The numbers
 in section 5 are the prototype's, at 58.5 MHz. The guides in
 `GPU_DOCUMENTATION/` describe the result and its measurements.
 

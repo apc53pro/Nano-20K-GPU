@@ -1019,8 +1019,9 @@ color (protocol 0.4, 2026-12-24), built with V1.9.8.11 at 1/2. **The board
 holds it** since 2026-12-24 (written with `make tang20k-flash`, verified;
 status `0x6020`, user code `0xC04F`), and the user reported on 2026-12-25 that
 it works with the RP2350. It accepts the 0.4 firmware and programs unchanged.
-The draw SDK can send the effects word since 2026-12-25, but no board run of
-blending or added color is reported yet; they have run only in simulation.
+The draw SDK can send the effects word since 2026-12-25, and the user reported
+that the `gpu_effects` color check of blending and added color passes on the
+board.
 
 The image before it (`dc428694…ef5d35`, commit `83d9a37`) brought compact
 records and uploads during a pass at 58.5 MHz, built the same way. It was on the
@@ -1678,7 +1679,8 @@ point[1] |= UINT32_C(1) << 31;   /* second point: an effects word follows the po
 The MPC-2350 draw SDK sends effects words with `gpu_draw_set_blend()`,
 `gpu_draw_set_added_color()` and `gpu_draw_fog()`. Its `gpu_effects` program
 draws test colors, reads them back from GPU memory and compares them with the
-formulas above. The firmware passes these records through unchanged.
+formulas above; the user reported PASS on the board on 2026-12-25. The firmware
+passes these records through unchanged.
 
 ### Planes and texture coordinates
 
