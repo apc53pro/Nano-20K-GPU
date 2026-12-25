@@ -2,7 +2,8 @@
 
 Status: built on 2026-12-24 with every feature permanent (the macros are gone),
 at a 67.5 MHz core clock. The board gates and simulations pass; it was flashed
-the same day, its board result is not yet reported, and the firmware and SDK do not use the effects yet. The numbers
+the same day, and the user reported on 2026-12-25 that it works. The firmware and
+SDK do not use the effects yet, so those have run only in simulation. The numbers
 in section 5 are the prototype's, at 58.5 MHz. The guides in
 `GPU_DOCUMENTATION/` describe the result and its measurements.
 

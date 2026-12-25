@@ -65,9 +65,10 @@ and **uploads while it draws**. The current image raises the core clock from
 **blending** (opacity, additive, darken) and an **added color** for fog and
 highlights. In simulation, recorded game frames draw 22 to 32% faster.
 
-**The current image was written to the board on 2026-12-24 and verified; its
-behavior with the RP2350 is not yet reported.** The user reported that the
-image before it works 100%. Both were built with **Gowin
+**The current image was written to the board on 2026-12-24, and the user
+reported on 2026-12-25 that it works** with the RP2350. No program uses
+blending or added color yet, so those have run only in simulation. The image
+was built with **Gowin
 EDA V1.9.8.11** at placement option 1 and routing option 2 (`make tang20k`).
 The open-source flow's image failed the host address latch on the board, and
 `AGENTS.md` records this exception and the gate it cannot meet. The signed

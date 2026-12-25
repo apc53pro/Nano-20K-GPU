@@ -1017,8 +1017,10 @@ The repository programming image is **7,264,137 bytes**, SHA-256
 67.5 MHz core, setup of the next draw while one draws, blending and added
 color (protocol 0.4, 2026-12-24), built with V1.9.8.11 at 1/2. **The board
 holds it** since 2026-12-24 (written with `make tang20k-flash`, verified;
-status `0x6020`, user code `0xC04F`); its behavior with the RP2350 is not yet
-reported. It accepts the 0.4 firmware and programs unchanged.
+status `0x6020`, user code `0xC04F`), and the user reported on 2026-12-25 that
+it works with the RP2350. It accepts the 0.4 firmware and programs unchanged.
+None of them sends the effects word yet, so blending and added color have run
+only in simulation.
 
 The image before it (`dc428694…ef5d35`, commit `83d9a37`) brought compact
 records and uploads during a pass at 58.5 MHz, built the same way. It was on the

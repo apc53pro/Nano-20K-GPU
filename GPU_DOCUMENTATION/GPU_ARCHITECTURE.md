@@ -45,8 +45,9 @@ sources: the 67.5 MHz clock, **setup of the next triangle while one draws**
 build's gates and the simulations. It was
 written to the board's SPI flash on 2026-12-24 with `make tang20k-flash`,
 verified, and loaded (status `0x6020`, user code `0xC04F`);
-**its behavior with the RP2350 is not yet reported**. `dc428694` is the
-fallback. It is built with Gowin EDA
+**the user reported on 2026-12-25 that it works** with the RP2350. No program
+uses blending or added color yet, so those two have run only in simulation.
+`dc428694` is the fallback. The current image is built with Gowin EDA
 V1.9.8.11; `AGENTS.md` records that choice and the gate this flow cannot meet.
 Its build verifies every package pin and meets every required clock, with the
 core at 76.237 MHz Fmax against 67.5 MHz. It places **17,131/20,736 logic
@@ -2224,7 +2225,10 @@ verified, and loaded (status `0x6020`, user code `0xC04F`).
 That shows the FPGA configured, not that it draws correctly: Gowin does not
 time the SDRAM pads, and the read window is 2.3 ns narrower than at 58.5 MHz
 (section 1), so only a run with the RP2350 can show that SDRAM reads work.
-**That result is not yet reported.**
+**The user reported on 2026-12-25 that it works** with the existing 0.4
+firmware and programs. The report gave no frame rates, so the speed gain is
+still a simulated figure. No program uses blending or added color yet, so both
+remain untested on the board. External electrical margins remain unmeasured.
 
 ## 13. Simulator, reference and performance evidence
 

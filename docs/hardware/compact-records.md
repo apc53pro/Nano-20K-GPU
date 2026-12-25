@@ -161,7 +161,7 @@ These used `POWERUP_CYCLES` 12000, `REFRESH_INTERVAL` 908 and place/route
 options 1/2. The repository image now has a 67.5 MHz core, setup of the next
 draw and the effects word: 17,131 cells (83%), 41 BSRAM, 76.237 MHz reached,
 constants 13600 and 1046. It is on the board since
-2026-12-24, result not yet reported;
+2026-12-24, and the user reported on 2026-12-25 that it works;
 [section 12](../../GPU_DOCUMENTATION/GPU_ARCHITECTURE.md#12-native-resource-accounting-and-current-fit)
 of the architecture guide has the details.
 
