@@ -79,6 +79,10 @@ void validate_state(const RenderState& state) {
     if (state.color_key && !is_textured) {
         throw std::invalid_argument("color key requires textured shading");
     }
+    if (static_cast<unsigned>(state.blend) > static_cast<unsigned>(Blend::Darken) ||
+        state.opacity > opacity_max) {
+        throw std::invalid_argument("unsupported blending state");
+    }
     if (needs_texture(state) && (!state.texture || !state.texture->texture_compatible())) {
         throw std::invalid_argument("texture is missing or incompatible with the profile");
     }
@@ -172,7 +176,7 @@ Plane corner_plane(const std::array<Point, 3>& p, const std::array<std::int64_t,
 
 auto clip_key(const ClipVertex& vertex) {
     return std::tie(vertex.x, vertex.y, vertex.z, vertex.w, vertex.u, vertex.v,
-                    vertex.r, vertex.g, vertex.b);
+                    vertex.r, vertex.g, vertex.b, vertex.added);
 }
 
 bool same_vertex(const ClipVertex& a, const ClipVertex& b) {
@@ -226,7 +230,7 @@ ClipVertex intersection(ClipVertex a, ClipVertex b, int plane) {
     };
     ClipVertex result{lerp(a.x, b.x), lerp(a.y, b.y), lerp(a.z, b.z), lerp(a.w, b.w),
                       lerp(a.u, b.u), lerp(a.v, b.v), lerp(a.r, b.r),
-                      lerp(a.g, b.g), lerp(a.b, b.b)};
+                      lerp(a.g, b.g), lerp(a.b, b.b), lerp(a.added, b.added)};
     // Put the constrained component exactly on the current plane.
     switch (plane) {
     case 0: result.x = -result.w; break;
@@ -252,7 +256,7 @@ ScreenVertex project(const ClipVertex& vertex) {
     // Clipping has established the exact domain; remove roundoff at its edges.
     return {std::clamp(x, 0.0L, 640.0L), std::clamp(y, 0.0L, 480.0L),
             std::clamp(depth, 0.0L, 1.0L), vertex.w, vertex.u, vertex.v,
-            vertex.r, vertex.g, vertex.b};
+            vertex.r, vertex.g, vertex.b, vertex.added};
 }
 
 constexpr std::int64_t gradient_limit = (std::int64_t{1} << 42) - 1;
@@ -338,20 +342,26 @@ std::optional<Triangle> derive_triangle(const TriangleSource& source, const Rend
                    {source.depth[0], source.depth[1], source.depth[2]}));
     }
     if (needs_color_planes(state)) {
-        const auto channel = [&](std::uint8_t Color::*member) {
+        const auto channel = [&](auto value) {
             std::array<std::int64_t, 3> values{};
-            for (std::size_t i = 0; i < 3; ++i) values[i] = std::int64_t{source.colors[i].*member} * 256;
+            for (std::size_t i = 0; i < 3; ++i) values[i] = std::int64_t{value(i)} * 256;
             return place(gradient_plane(source.points, values));
         };
-        triangle.r = channel(&Color::r);
-        triangle.g = channel(&Color::g);
-        triangle.b = channel(&Color::b);
+        triangle.r = channel([&](std::size_t i) { return source.colors[i].r; });
+        triangle.g = channel([&](std::size_t i) { return source.colors[i].g; });
+        triangle.b = channel([&](std::size_t i) { return source.colors[i].b; });
+        if (adds_color(state)) triangle.added = channel([&](std::size_t i) { return source.added[i]; });
     }
     if (use_texture) {
         for (const auto* plane : {&source.q, &source.u, &source.v}) representable(*plane, true);
         triangle.q = place(source.q); triangle.u = place(source.u); triangle.v = place(source.v);
     }
     return triangle;
+}
+
+bool adds_color(const RenderState& state) {
+    return state.color_write && state.shade == ShadeMode::TextureGouraudModulate &&
+           (state.added_color.r != 0 || state.added_color.g != 0 || state.added_color.b != 0);
 }
 
 Bounds intersect(Bounds a, Bounds b) {
@@ -417,6 +427,7 @@ std::optional<Triangle> setup_triangle(std::array<ScreenVertex, 3> vertices,
             require_range(vertex.r, 0, 255, "red vertex color outside channel range");
             require_range(vertex.g, 0, 255, "green vertex color outside channel range");
             require_range(vertex.b, 0, 255, "blue vertex color outside channel range");
+            if (adds_color(state)) require_range(vertex.added, 0, 255, "added color amount outside channel range");
         }
         if (use_texture) {
             require_range(vertex.u, -1024, 1024, "U outside supported texel range");
@@ -450,6 +461,8 @@ std::optional<Triangle> setup_triangle(std::array<ScreenVertex, 3> vertices,
             source.colors[i] = {static_cast<std::uint8_t>(round_even(vertices[i].r)),
                                 static_cast<std::uint8_t>(round_even(vertices[i].g)),
                                 static_cast<std::uint8_t>(round_even(vertices[i].b))};
+        if (adds_color(state)) for (std::size_t i = 0; i < 3; ++i)
+            source.added[i] = static_cast<std::uint8_t>(round_even(vertices[i].added));
     }
     if (use_texture) {
         const auto w_minmax = std::minmax({vertices[0].w, vertices[1].w, vertices[2].w});
@@ -482,7 +495,7 @@ std::vector<std::array<ScreenVertex, 3>> clip_project_triangle(
     const std::array<ClipVertex, 3>& vertices) {
     for (const auto& vertex : vertices) {
         for (const auto value : {vertex.x, vertex.y, vertex.z, vertex.w, vertex.u,
-                                 vertex.v, vertex.r, vertex.g, vertex.b}) {
+                                 vertex.v, vertex.r, vertex.g, vertex.b, vertex.added}) {
             require_finite(value, "nonfinite clip vertex");
         }
     }
@@ -540,7 +553,7 @@ void validate_triangle(const Triangle& triangle) {
         same_plane(expected->z, triangle.z) && same_plane(expected->r, triangle.r) &&
         same_plane(expected->g, triangle.g) && same_plane(expected->b, triangle.b) &&
         same_plane(expected->q, triangle.q) && same_plane(expected->u, triangle.u) &&
-        same_plane(expected->v, triangle.v);
+        same_plane(expected->v, triangle.v) && same_plane(expected->added, triangle.added);
     for (std::size_t i = 0; i < 3; ++i) {
         const auto& a = expected->edges[i];
         const auto& b = triangle.edges[i];

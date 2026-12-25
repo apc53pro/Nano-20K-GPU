@@ -50,9 +50,9 @@ module tang20k_board_tb;
   checks=checks+1;
  end
  always @(posedge dut.serial_clk) serials=serials+1;
- // 58.5 MHz core: the chip clock rises half a core period (8.55 ns) later.
+ // 67.5 MHz core: the chip clock rises half a core period (7.41 ns) later.
  always @(posedge O_sdram_clk) if(!dut.reset) begin
-  if($realtime-last_core<7.5 || $realtime-last_core>9.5) $fatal(1,"SDRAM forwarded phase mismatch");
+  if($realtime-last_core<6.5 || $realtime-last_core>8.5) $fatal(1,"SDRAM forwarded phase mismatch");
   checks=checks+1;
  end
  // Read data is captured on the falling core edge, half a period after
@@ -69,7 +69,7 @@ module tang20k_board_tb;
  // is valid from tAC after the previous chip edge until tOH after its own.
  // The controller's contract: for a READ on the pins from core edge e, the
  // core's rising edge e+CL+1+j holds beat j. Checked across board delays
- // (clock out plus DQ in) from 1 to 10 ns.
+ // (clock out plus DQ in) from 1 to 9 ns; the limit is period - tAC = 9.3 ns.
  localparam integer CL=3;
  localparam real T_AC=5.5,T_OH=2.5;
  real clock_out_ns=0.5,dq_in_ns=0.5;
@@ -123,7 +123,7 @@ module tang20k_board_tb;
   set_delay(0.5,0.5);repeat(40) @(posedge dut.core_clk);
   set_delay(2.0,2.0);repeat(40) @(posedge dut.core_clk);
   set_delay(3.0,4.0);repeat(40) @(posedge dut.core_clk);
-  set_delay(4.0,6.0);repeat(40) @(posedge dut.core_clk);
+  set_delay(3.5,5.5);repeat(40) @(posedge dut.core_clk);
   sweep_done=1;
  end
  // Pixel handoff across unrelated clocks: each pixel edge takes the slot
@@ -169,8 +169,8 @@ module tang20k_board_tb;
   gpu_reset_n=1;repeat(5) @(posedge gpu_hclk);#1;
   @(posedge dut.pixel_clk);#0.2;before_core=cores;before_serial=serials;
   repeat(20) @(posedge dut.pixel_clk);#0.2;
-  // 20 pixel periods = 46.4 core periods at 58.5 MHz.
-  if(cores-before_core<46 || cores-before_core>47 || serials-before_serial!=100) $fatal(1,"clock ratios incorrect");
+  // 20 pixel periods = 53.6 core periods at 67.5 MHz.
+  if(cores-before_core<53 || cores-before_core>54 || serials-before_serial!=100) $fatal(1,"clock ratios incorrect");
   address_write(37);
   if(gpu_wready) $fatal(1,"nonzero bank incorrectly accepts packet writes");
   @(negedge gpu_hclk);gpu_rd_n=0;
@@ -194,8 +194,8 @@ module tang20k_board_tb;
    repeat(15) @(posedge dut.pixel_clk);
   end
   wait(sweep_done);
-  if(read_checks<80 || clock_out_ns+dq_in_ns<10) $fatal(1,"SDRAM read beats not checked across board delays");
-  $display("PASS board wrapper: %0d clock/SDRAM pad/bus checks (%0d read beats, 1-10 ns board delay), closest pixel-slot write %.1f ns before capture",checks,read_checks,slot_margin);$finish;
+  if(read_checks<80 || clock_out_ns+dq_in_ns<9) $fatal(1,"SDRAM read beats not checked across board delays");
+  $display("PASS board wrapper: %0d clock/SDRAM pad/bus checks (%0d read beats, 1-9 ns board delay), closest pixel-slot write %.1f ns before capture",checks,read_checks,slot_margin);$finish;
  end
  initial begin #100000;$fatal(1,"board wrapper timeout");end
 endmodule

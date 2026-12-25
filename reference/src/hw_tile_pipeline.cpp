@@ -67,6 +67,9 @@ void require_origin(Point origin) {
         throw std::invalid_argument("hardware tile origin must name a visible 32x32 tile");
 }
 void validate_record(const Primitive& primitive) {
+    // Blending and added color exist only in the RTL and the logical reference.
+    if (std::visit([](const auto& item) { return item.state.blend != Blend::Replace || adds_color(item.state); }, primitive))
+        throw std::invalid_argument("the C++ block model does not implement blending or added color");
     if (const auto* triangle = std::get_if<Triangle>(&primitive)) validate_triangle(*triangle);
     else {
         // CPU-side format validation is outside the GPU datapath. The walker

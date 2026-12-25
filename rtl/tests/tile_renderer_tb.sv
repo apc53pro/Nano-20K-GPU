@@ -83,7 +83,7 @@ module nano_tile_testbench;
    pix_we=0;tick();
    for(n=0;n<ncmd;n=n+1)begin
     rv=$fscanf(fd,"%d",record_words);require_read(1);
-    if(record_words<3||record_words>25)$fatal(1,"invalid record size %0d",record_words);
+    if(record_words<3||record_words>26)$fatal(1,"invalid record size %0d",record_words);
     begin_record=1;tick();begin_record=0;
     for(j=0;j<record_words;j=j+1)begin
      // The SDRAM delivers bursts with gaps.

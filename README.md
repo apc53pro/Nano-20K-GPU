@@ -51,42 +51,42 @@ build produces deterministic images and raw color/depth dumps.
 ## Tang Nano 20K programming image
 
 The hardware-3921 target is `rtl/board/tang20k_top.sv`, with exact QN88
-constraints, SDRAM pads and the physical host bus. It runs a **58.5 MHz GPU
+constraints, SDRAM pads and the physical host bus. It runs a **67.5 MHz GPU
 core/SDRAM clock** from its own PLL, with **25.2 MHz HDMI pixels and 126 MHz
 DDR serialization**; the GPU's rendered output drives HDMI. Earlier images
 added, in order: burst tile LOAD/STORE, empty-tile skipping, depth DISCARD, a
-pipelined SDRAM controller and the SKIP pass flag (the user measured
-`demo_3d_engine6` at a stable 60 fps); **GPU triangle setup** for 64-byte
-kind-4 vertex triangles (feature bit 8); **early SDRAM command release** with
-overlapped tile stores; and **row exit** with **overlapped PRESENT**. The
-next one added short 2D records, paired RGB565 tile transfers, two tile
-attachment sets, a 128-line texture cache, faster triangle setup, host-clipped
-COPY and the 58.5 MHz core clock. The current image (protocol 0.4) replaces
-every draw record with a [compact one](docs/hardware/compact-records.md) of 12
-to 100 bytes and **accepts uploads while it draws**.
+pipelined SDRAM controller and the SKIP pass flag; GPU triangle setup; early
+SDRAM command release with overlapped tile stores; row exit with overlapped
+PRESENT; paired tile transfers, two tile attachment sets, a 128-line texture
+cache and a 58.5 MHz core; and protocol 0.4, with
+[compact draw records](docs/hardware/compact-records.md) of at most 104 bytes
+and **uploads while it draws**. The current image raises the core clock from
+58.5 MHz, **prepares the next triangle while one draws**, and adds
+**blending** (opacity, additive, darken) and an **added color** for fog and
+highlights. In simulation, recorded game frames draw 22 to 32% faster.
 
-**The board runs the repository image since 2026-12-24, and the user reported
-that it works 100%** with the 0.4 firmware and programs. It was built with **Gowin
+**The current image has not run on a board yet.** The board runs the image
+before it, which the user reported works 100%. Both were built with **Gowin
 EDA V1.9.8.11** at placement option 1 and routing option 2 (`make tang20k`).
 The open-source flow's image failed the host address latch on the board, and
 `AGENTS.md` records this exception and the gate it cannot meet. The signed
-V1.9.11.03 reached 59.859 MHz at best on these sources, and the user keeps the
+V1.9.11.03 reached 71.736 MHz at best on these sources, and the user keeps the
 faster one. The
 [board report](docs/hardware/tang20k-board.json) verifies every package pin
-and meets every required clock: the core reaches an estimated 69.057 MHz
-against 58.5 MHz, the host pads 29.833 MHz and the pixel clock 84.488 MHz
+and meets every required clock: the core reaches an estimated 76.237 MHz
+against 67.5 MHz, the host pads 32.448 MHz and the pixel clock 86.070 MHz
 against 25.2 MHz. The only negative-slack paths are six listed reset-release
 paths. The host-pad timing constraints the build used are committed in
 `scripts/build-tang20k.py`, and every build input the report records matches
-the committed sources. The image places **16,482/20,736 logic (Gowin count,
-80%)**, **8,250 registers**, **40/46 BSRAM** and 61% DSP. The [GPU documentation](GPU_DOCUMENTATION/) describes
+the committed sources. The image places **17,131/20,736 logic (Gowin count,
+83%)**, **8,873 registers**, **41/46 BSRAM** and 80% DSP. The [GPU documentation](GPU_DOCUMENTATION/) describes
 the local builds, measurements and earlier images.
 
 The image is **7,264,137 bytes**, SHA-256
-`dc4286948ede2e843edcdaba2db8445526d4af02a8a968e693afbf35a8ef5d35`. It needs
-firmware API 1.22, its draw SDK and rebuilt GPU programs. The previous
-image, `9d7f2714…167c47` (protocol 0.3, in commit `b1ca259`), works with the
-0.3 firmware and is the fallback. The new image's
+`5fe159b7ff67d7d69859751f3cd5a0a8f055ad56ed720ea3440613252f205dd9`. It needs
+firmware API 1.22 or later, with programs built for it. The previous image,
+`dc428694…ef5d35` (commit `83d9a37`), takes the same firmware and programs and
+is the fallback. The new image's
 [structural file check](docs/hardware/tang20k-bitstream-check.json) and
 [functional evidence](docs/hardware/tang20k-functional.json) accompany the
 board report. External electrical margins remain unqualified.
@@ -243,7 +243,7 @@ upload format for every resource. Literal words belong to that same encoding;
 there is no uncompressed upload fallback. The decoder shares the existing
 registers, staging RAM and SDRAM-write engine. Version 0.4 replaces all draw
 records with one [compact format](GPU_DOCUMENTATION/GPU_CONTROL.md#6-draw-records)
-of 12 to 100 bytes and lets marked uploads run while a pass draws; host software
+of 12 to 104 bytes and lets marked uploads run while a pass draws; host software
 must be rebuilt for it. The [0.2 unified-upload regression](docs/benchmarks/rtl-unified-upload.json)
 records exact rendering parity, 22.9–41.8% fewer serialized request bytes and
 0.4–3.7% more submission cycles in the sampled scenes. This is a bandwidth

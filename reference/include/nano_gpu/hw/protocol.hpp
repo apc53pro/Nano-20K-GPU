@@ -19,9 +19,9 @@ constexpr std::size_t maximum_packet_payload = 1024;
 static_assert(maximum_packet_payload == host_max_payload_bytes);
 // Worst case:239 literal words plus60 descriptors =1016 encoded bytes.
 constexpr std::size_t maximum_upload_decoded_bytes = 956;
-// Draw records are 3 to 25 words; docs/hardware/compact-records.md defines them.
+// Draw records are 3 to 26 words; docs/hardware/compact-records.md defines them.
 constexpr unsigned minimum_record_words = 3;
-constexpr unsigned maximum_record_words = 25;
+constexpr unsigned maximum_record_words = 26;
 constexpr std::size_t maximum_record_bytes = 4 * maximum_record_words;
 constexpr std::size_t pass_descriptor_bytes = 32;
 constexpr std::size_t tile_entry_bytes = 8;
@@ -39,10 +39,13 @@ constexpr std::uint32_t maximum_primitive_records = 16384;
 //   [key/pitch] 15:0 RGB565 key; 31:16 pitch/4 (else pitch = 2*width).
 //   points      13:0 x, 29:16 y, Q4. First point also carries 14 color
 //               write, 15 depth test, 30 depth write, 31 key enable; the
-//               second 15:14 depth function and 30 cull negative area.
+//               second 15:14 depth function, 30 cull negative area and
+//               31 effects word.
+//   [effects]   23:0 added R,G,B; 28:24 opacity 0..16; 30:29 blend
+//               (Replace=0,Opacity=1,Additive=2,Darken=3); 31 zero.
 //   [depth]     textured triangle: plane; other triangle: D24*256 per corner;
 //               rectangle, line, sprite: one D24*256 constant.
-//   [colors]    R,G,B per corner.
+//   [colors]    R,G,B per corner; 31:24 amount of the added color.
 //   [q,u,v]     planes of a textured triangle.
 // A plane is {value at the third corner, step x, step y}. Except for a depth
 // value each word holds a 28-bit signed mantissa and a shift k: m*16*2^k.
@@ -82,6 +85,7 @@ struct TriangleStrip {
     std::array<Point, 4> points{};
     std::array<std::uint32_t, 4> depth{};
     std::array<Color, 4> colors{};
+    std::array<std::uint8_t, 4> added{};
     Plane depth_plane{}, q{}, u{}, v{};
     bool cull_negative = false;
 };

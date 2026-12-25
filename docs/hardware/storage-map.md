@@ -109,7 +109,7 @@ controller-slot read is pipelined: capturing an established word can issue the
 next synchronous read on that same edge. Descriptor, tile-entry, reference and
 primitive fields capture that same established word into their bounded register
 bank while it enters reader RAM; they do not require another serial RAM-read
-pass. The largest record is 100 bytes, or twenty-five 32-bit words.
+pass. The largest record is 104 bytes, or twenty-six 32-bit words.
 
 Primitive fields are serially captured into a distinct, bounded decoded-field
 register bank with a 100-byte upper bound. The decoded C++ object is a view of

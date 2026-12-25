@@ -289,6 +289,42 @@ void shading_tests() {
         Renderer renderer;renderer.render(pass);
         expect(renderer.color(1)[0]==0x1234u,"raw RGB565 replacement is preserved");
     });
+    run_case("blending mixes RGB565 channels with exact weights", [] {
+        for (const auto stored : {0x0000u, 0xffffu, 0x7befu, 0x1234u}) for (const auto fresh : {0x0000u, 0xffffu, 0xa5c3u}) {
+            const auto a=static_cast<std::uint16_t>(stored),b=static_cast<std::uint16_t>(fresh);
+            expect(blend_rgb565(a,b,Blend::Replace,3)==b,"replace ignores the stored color");
+            expect(blend_rgb565(a,b,Blend::Opacity,16)==b && blend_rgb565(a,b,Blend::Opacity,0)==a,"opacity end points are exact");
+            expect(blend_rgb565(a,b,Blend::Additive,0)==a && blend_rgb565(a,0,Blend::Additive,16)==a,"adding nothing keeps the stored color");
+        }
+        expect(blend_rgb565(0x7befu,0xffffu,Blend::Darken,16)==0x7befu,"white does not darken");
+        expect(blend_rgb565(0xffffu,0x0000u,Blend::Darken,16)==0,"black darkens to black");
+        expect(blend_rgb565(0xffffu,0xffffu,Blend::Additive,16)==0xffffu,"additive saturates");
+        expect(blend_rgb565(0x0000u,0xffffu,Blend::Opacity,8)==0x8410u,"half opacity rounds to nearest");
+    });
+    run_case("added color is summed before one rounding and saturates", [] {
+        const auto shaded=modulate_add({200,100,255},{128,255,255},{255,10,255},64);
+        expect(shaded.r==(200*128+255*64+127)/255 && shaded.g==(100*255+10*64+127)/255 && shaded.b==255,"added color value");
+        for (int v=0;v<256;++v) {
+            const auto c=static_cast<std::uint8_t>(v);
+            expect(modulate_add({c,c,c},{77,77,77},{255,255,255},0).r==modulate({c,c,c},{77,77,77}).r,"zero amount equals modulation");
+        }
+    });
+    run_case("overlapping blended draws agree across tile orders", [] {
+        Pass pass;pass.clear_color=0x4a69u;
+        for (int i=0;i<12;++i) {
+            auto state=overlay_state(Color{static_cast<std::uint8_t>(20*i),180,static_cast<std::uint8_t>(250-20*i)});
+            state.blend=static_cast<Blend>(i%4);state.opacity=static_cast<unsigned>(i+3);
+            pass.primitives.emplace_back(Rect{{10+5*i,8+4*i,60+5*i,50+4*i},state,0});
+        }
+        std::array<ScreenVertex,3> vertices{};
+        vertices[1].x=90;vertices[2].y=90;vertices[0].added=255;vertices[1].added=100;
+        auto state=overlay_state();state.shade=ShadeMode::TextureGouraudModulate;state.texture=solid_texture(0x8410u);
+        state.added_color={90,120,200};state.blend=Blend::Opacity;state.opacity=9;
+        pass.primitives.emplace_back(require_triangle(vertices,state));
+        expect_modes_equal(pass);
+        Renderer hardware;
+        expect_throws([&] { hardware.render(pass,RenderMode::HardwareBlocks); },"the C++ block model has no blending");
+    });
     run_case("negative fractional UV floors before addressing", [] {
         auto texture=solid_texture(0xf800u,2,2);texture->at(1,0)=0x07e0u;
         std::array<ScreenVertex,3> vertices{};vertices[1].x=2;vertices[2].y=2;

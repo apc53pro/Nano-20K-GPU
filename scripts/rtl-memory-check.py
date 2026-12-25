@@ -94,7 +94,7 @@ def main():
         "--cc", "--exe", "--build", "--assert", "-j", str(args.jobs), "-Wno-fatal",
         "--top-module", "nano_sdram_service", "--Mdir", str(build / "sdram-obj"),
         "-CFLAGS", shlex.join(cflags), "-o", str(binary)]
-    command += list(map(str, service_rtl + service_cpp))
+    command += [path.as_posix() for path in service_rtl + service_cpp]
     print("Building and testing SDRAM physical-pin controller...", flush=True)
     checked(command, "sdram-build.log")
     service_output = checked([str(binary)], "sdram-test.log")

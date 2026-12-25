@@ -4,7 +4,7 @@
 // not include raster setup, cache misses, scanout or external-memory traffic.
 module nano_fragment_throughput_tb;
  reg clk=0,reset=0,color_write=1,depth_test=1,depth_write=1,key_enable=0,in_valid=0,in_sprite=0;
- reg[1:0]depth_func=0;reg[15:0]key_color=0;reg[9:0]in_address=0;reg[23:0]in_depth=123,in_factor=24'hffffff;
+ reg[1:0]depth_func=0;reg[15:0]key_color=0;reg[9:0]in_address=0;reg[23:0]in_depth=123;reg[31:0]in_factor=32'h00ffffff;
  reg signed[63:0]in_u=0,in_v=0,in_q=64'd536870912;reg signed[31:0]in_source_x=0,in_source_y=0;
  wire[23:0]stored_depth=24'hffffff;wire in_ready,busy,fault,retired,commit_color_write,commit_depth_write;
  wire[9:0]commit_address;wire[23:0]commit_depth;wire[15:0]commit_color;

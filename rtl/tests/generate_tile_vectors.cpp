@@ -59,6 +59,7 @@ public:
             if (next(24) == 0) strip.points[1] = strip.points[0];
             for (auto& z : strip.depth) z = (next(65536) << 16) | next(65536);
             for (auto& color : strip.colors) color = random_color();
+            for (auto& amount : strip.added) amount = static_cast<std::uint8_t>(next(256));
             strip.cull_negative = next(4) == 0;
             Result result;
             auto& state = result.state;
@@ -71,6 +72,8 @@ public:
             state.shade = static_cast<ShadeMode>(next(5));
             state.depth_func = static_cast<DepthFunc>(next(3));
             state.color_write = next(8) != 0; state.depth_test = next(5) != 0; state.depth_write = next(5) != 0;
+            if (next(2)) blend(state);
+            if (next(2)) state.added_color = random_color();
             const bool textured = state.shade != ShadeMode::Flat && state.shade != ShadeMode::Gouraud;
             bool pair = next(3) == 0;
             if (textured) {
@@ -109,6 +112,26 @@ public:
             return result;
         }
     }
+    void blend(RenderState& state) {
+        state.blend = static_cast<Blend>(next(4)); state.opacity = next(opacity_max + 1);
+    }
+    // A rectangle, line or sprite near the tile, usually blended.
+    Primitive flat(Point tile) {
+        auto state = overlay_state(random_color());
+        blend(state);
+        state.depth_test = next(2); state.depth_write = next(2); state.depth_func = static_cast<DepthFunc>(next(3));
+        const std::uint32_t depth = next(1u << 24);
+        const int x = tile.x + static_cast<int>(next(30)), y = tile.y + static_cast<int>(next(30));
+        switch (next(3)) {
+        case 0: return Rect{{x - static_cast<int>(next(30)), y - static_cast<int>(next(30)), x + 1, y + 1}, state, depth};
+        case 1: return Line{{x, y}, {tile.x + static_cast<int>(next(32)), tile.y + static_cast<int>(next(32))}, state, depth};
+        default:
+            state.texture = image_;
+            if (next(2)) state.color_key = 0;
+            if (next(2)) state.shade = ShadeMode::TextureFlatModulate;
+            return Sprite{{x, y, x + 8, y + 8}, 0, 0, state, depth};
+        }
+    }
 private:
     Color random_color() {
         return {static_cast<std::uint8_t>(next(256)), static_cast<std::uint8_t>(next(256)), static_cast<std::uint8_t>(next(256))};
@@ -135,15 +158,18 @@ void generate_setup(const char* path, unsigned count, const std::shared_ptr<Imag
             // Damage the format itself; the reference decides what is malformed.
             const bool scissor = words[0] >> 29 & 1u, textured = words[0] >> 27 & 1u, key = words[0] >> 28 & 1u;
             const std::size_t points = 1 + (scissor ? 2 : 0) + (textured ? 1 : 0) + (key ? 1 : 0);
-            switch (source.next(6)) {
+            const bool effects = words[points + 1] >> 31;
+            const std::size_t effect = points + (words[0] >> 26 & 1u ? 4 : 3);
+            switch (source.next(7)) {
             case 0: case 1: words[0] ^= 1u << (24 + source.next(8)); break;
             case 2: if (words.size() > 3) words.pop_back(); else words.push_back(0); break;
             case 3: words.push_back(source.next(1u << 30)); break;
             case 4: words[points + 2] |= 1u << (source.next(2) ? 14 + source.next(2) : 30 + source.next(2)); break;
+            case 5: if (effects) words[effect] |= source.next(2) ? 1u << 31 : 17u << 24; else words[points + 1] |= 1u << 31; break;
             default:
                 if (scissor) words[1 + source.next(2)] |= 1u << (source.next(2) ? 10 + source.next(6) : 25 + source.next(7));
                 else if (textured) words[1] |= 1u << 31;
-                else words[points + 1] |= source.next(2) ? 3u << 14 : 1u << 31;
+                else words[points + 1] |= 3u << 14;
             }
             std::vector<std::uint8_t> bytes(4 * words.size());
             for (std::size_t i = 0; i < words.size(); ++i) hw::write_u32(bytes, 4 * i, words[i]);
@@ -151,7 +177,7 @@ void generate_setup(const char* path, unsigned count, const std::shared_ptr<Imag
             try { (void)hw::decode_record(bytes); } catch (const std::exception&) { rejected = true; }
             if (rejected && words.size() <= hw::maximum_record_words) {
                 ++malformed;
-                output << tile.x / 32 << ' ' << tile.y / 32 << ' ' << words.size() << " 1 0 0\n" << std::hex;
+                output << tile.x / 32 << ' ' << tile.y / 32 << ' ' << words.size() << " 1 0 0 0 0 0\n" << std::hex;
                 for (const auto word : words) output << word << ' ';
                 output << std::dec << '\n';
                 continue;
@@ -161,8 +187,14 @@ void generate_setup(const char* path, unsigned count, const std::shared_ptr<Imag
             }
         }
         const unsigned header = words[0];
-        const unsigned present = (header >> 31 & 1u ? 1u : 0u) | (header >> 30 & 1u ? 14u : 0u) | (header >> 27 & 1u ? 112u : 0u);
-        output << tile.x / 32 << ' ' << tile.y / 32 << ' ' << words.size() << " 0 " << made.parts.size() << ' ' << present << '\n' << std::hex;
+        const unsigned present = (header >> 31 & 1u ? 1u : 0u) | (header >> 30 & 1u ? 14u : 0u) | (header >> 27 & 1u ? 112u : 0u) |
+            (adds_color(made.state) ? 128u : 0u);
+        // Blend, opacity and the added color that applies.
+        const bool effects = made.state.color_write && (made.state.blend != Blend::Replace || adds_color(made.state));
+        const auto added = adds_color(made.state) ? made.state.added_color : Color{0, 0, 0};
+        output << tile.x / 32 << ' ' << tile.y / 32 << ' ' << words.size() << " 0 " << made.parts.size() << ' ' << present << ' '
+               << (effects ? static_cast<unsigned>(made.state.blend) : 0u) << ' ' << (effects ? made.state.opacity : opacity_max) << ' '
+               << (added.r | added.g << 8 | added.b << 16) << '\n' << std::hex;
         for (const auto word : words) output << word << ' ';
         output << std::dec << '\n';
         for (std::size_t part = 0; part < made.parts.size(); ++part) {
@@ -197,7 +229,7 @@ void generate_setup(const char* path, unsigned count, const std::shared_ptr<Imag
             output << std::hex;
             const Triangle none{};
             const auto& t = triangle ? *triangle : none;
-            for (const auto* plane : {&t.z, &t.r, &t.g, &t.b, &t.q, &t.u, &t.v})
+            for (const auto* plane : {&t.z, &t.r, &t.g, &t.b, &t.q, &t.u, &t.v, &t.added})
                 output << ' ' << static_cast<std::uint64_t>(plane->seed) << ' ' << static_cast<std::uint64_t>(plane->step_x)
                        << ' ' << static_cast<std::uint64_t>(plane->step_y);
             output << std::dec << '\n';
@@ -373,12 +405,34 @@ void generate(const char* path, const char* setup_path) {
         }
     }
 
+    // Every blend, opacity and pixel parity over a stored gradient.
+    for (int mode = 1; mode < 4; ++mode) {
+        TestCase test{{32, 32}, {}};
+        test.pass.clear_color = 0x7bef;
+        for (int y = 0; y < 32; ++y) for (int x = 0; x < 32; x += 4) {
+            auto state = overlay_state({static_cast<std::uint8_t>(8 * y), static_cast<std::uint8_t>(32 * (x / 4)), static_cast<std::uint8_t>(255 - 7 * y)});
+            test.pass.primitives.emplace_back(Rect{{32 + x, 32 + y, 36 + x, 33 + y}, state, 0});
+        }
+        for (int step = 0; step <= 16; ++step) {
+            auto state = overlay_state({static_cast<std::uint8_t>(15 * step), 200, static_cast<std::uint8_t>(255 - 15 * step)});
+            state.blend = static_cast<Blend>(mode); state.opacity = static_cast<unsigned>(step);
+            test.pass.primitives.emplace_back(Rect{{31 + step, 32 + step, 47 + step, 34 + step}, state, 0});
+        }
+        cases.push_back(std::move(test));
+    }
     RecordSource source(5, texture);
-    for (unsigned index = 0; index < 120; ++index) {
+    for (unsigned index = 0; index < 300; ++index) {
         const Point tile{static_cast<int>(source.next(20)) * 32, static_cast<int>(source.next(15)) * 32};
         TestCase test{tile, {}};
         test.pass.clear_color = 0x1caf; test.pass.clear_depth = 0xa00000;
-        for (unsigned i = 0; i < 4; ++i) {
+        for (unsigned i = 0; i < 5; ++i) {
+            if (source.next(3) == 0) {
+                auto primitive = source.flat(tile);
+                const bool sprite = std::holds_alternative<Sprite>(primitive);
+                test.draws.push_back({hw::encode_record(primitive, sprite ? texture_descriptor : std::nullopt), {primitive}});
+                test.pass.primitives.push_back(std::move(primitive));
+                continue;
+            }
             auto made = source.make(tile);
             Draw draw{std::move(made.record), {}};
             for (const auto& part : made.parts)

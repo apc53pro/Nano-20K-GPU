@@ -3,6 +3,9 @@
 Profile: [N20K-M0-0.1](README.md). This profile uses one sample per pixel, with no
 antialiasing, blending, gamma conversion, or programmable shading. Equations are
 mathematical definitions; they do not prescribe the pipeline implementation.
+The implemented GPU adds blending and an added color outside this profile;
+[compact-records.md](../hardware/compact-records.md#arithmetic) defines their
+arithmetic.
 
 ## Rounding and setup domain
 

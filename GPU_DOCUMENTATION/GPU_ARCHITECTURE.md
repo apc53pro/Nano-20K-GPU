@@ -19,9 +19,9 @@ probe, is the authority for board resource and timing results. Hardware
 qualification remains incomplete. The MPC-2350 firmware drives the GPU with
 one PIO state machine and shares its GPU client between the terminal and the
 focused NARM application. Its rendering regression uses the software oracle.
-The board sources build a **58.5 MHz GPU core/SDRAM clock** (from its own PLL
-since 2026-12-04; 50.4 MHz before) with **25.2 MHz
-pixels** and 126 MHz DDR serialization. The first 58.5 MHz image failed on
+The board sources build a **67.5 MHz GPU core/SDRAM clock** (since
+2026-12-24, from its own PLL; 58.5 MHz before, 50.4 MHz before 2026-12-04)
+with **25.2 MHz pixels** and 126 MHz DDR serialization. The first 58.5 MHz image failed on
 the board (every SDRAM read one word late; section 12). The corrected
 58.5 MHz image `9d7f2714…167c47` (protocol 0.3) was written to the board on
 2026-12-06, and the user reported that it works correctly with the RP2350. The GPU's rendered output drives HDMI;
@@ -34,16 +34,21 @@ image after it added **GPU triangle setup** for kind-4 vertex triangles
 overlapped tile stores (section 9); the user measured it with
 `demo_3d_engine9` (section 13). The image after that added **row exit**
 (section 6), **overlapped PRESENT** (section 10) and five timing fixes
-(section 12). The repository programming image is now `dc428694…ef5d35`,
-built from the current sources with compact records and uploads during a pass
-(section 12). It was written to the board and verified on 2026-12-24, and
-**the user reported that it works 100%** with the RP2350 on the 0.4 firmware and
-programs. It is built with Gowin EDA
+(section 12). The image after that,
+`dc428694…ef5d35`, brought compact records and uploads during a pass; it was
+written to the board on 2026-12-24, and **the user reported that it works
+100%** with the RP2350 on the 0.4 firmware and programs.
+
+The repository programming image is now `5fe159b7…205dd9`, built from the current
+sources: the 67.5 MHz clock, **setup of the next triangle while one draws**
+(section 5), **blending** and **added color** (section 7). It has passed the
+build's gates and the simulations but **has not run on a board yet**; the
+board still runs `dc428694`, which is the fallback. It is built with Gowin EDA
 V1.9.8.11; `AGENTS.md` records that choice and the gate this flow cannot meet.
 Its build verifies every package pin and meets every required clock, with the
-core at 69.057 MHz Fmax against 58.5 MHz. It places **16,482/20,736 logic
-(Gowin count, 80%)**, **8,250 registers**, **40/46 BSRAM**, 61% DSP and both
-PLLs; the image before it took 19,620 (95%). The build's host-pad timing constraints are committed in
+core at 76.237 MHz Fmax against 67.5 MHz. It places **17,131/20,736 logic
+(Gowin count, 83%)**, **8,873 registers**, **41/46 BSRAM**, 80% DSP and both
+PLLs. The build's host-pad timing constraints are committed in
 `scripts/build-tang20k.py`.
 
 The current RTL transfers two RGB565 pixels per accepted SDRAM word and
@@ -51,15 +56,16 @@ clears two tile pixels per core clock (section 5). Aligned rectangle
 samples also use those paired attachment ports during rasterization
 (section 6). Texture refills write two RGB565 texels per accepted SDRAM
 word (section 8). One record setup unit derives every edge, window and plane
-value from compact records (section 6), and marked uploads run while a pass
-draws (section 9).
+value from compact records (section 6), for the next triangle while the
+current one draws (section 5), and marked uploads run while a pass draws
+(section 9).
 
 Version 0.2 replaces raw heap uploads with one lossless encoded upload engine.
 It shares the existing packet-word register, counters, 64-byte staging RAM and
 SDRAM-write backend; its only additional decoder storage is an eight-bit group
 descriptor. All resource types use this engine, with literal words inside the
 same encoding. There is no legacy 0.1 packet path or uncompressed fallback.
-Version 0.4 keeps the same upload encoding. A draw record is 12 to 100 bytes
+Version 0.4 keeps the same upload encoding. A draw record is 12 to 104 bytes
 ([format](GPU_CONTROL.md#6-draw-records)); 0.3 used 64 to 320.
 The [earlier standalone decoder experiment](../docs/hardware/upload-codec.md)
 was a different probe with additional measurement registers; its failed
@@ -153,22 +159,20 @@ time. The earlier
 GPIO driver first ran on the board at 50 µs phases. The user reported that
 25 MHz failed on their wired setup, and that 21 MHz and 18.75 MHz HCLK work.
 
-The board image uses a **58.5 MHz core/SDRAM clock**, **25.2 MHz pixel clock**
-and **126 MHz DDR serializer clock** (2026-12-04; earlier images ran the core
-at 50.4 MHz). Two rPLLs take the 27 MHz oscillator. The video PLL derives
+The board image uses a **67.5 MHz core/SDRAM clock**, **25.2 MHz pixel clock**
+and **126 MHz DDR serializer clock** (2026-12-24; the core ran at 58.5 MHz
+from 2026-12-04 and at 50.4 MHz before). Two rPLLs take the 27 MHz oscillator. The video PLL derives
 252 MHz (divide 3, multiply 28, VCO 504 MHz) with a divided 126 MHz serial
 output, and a CLKDIV5 divides that to the pixel clock. The core PLL derives
-58.5 MHz directly (divide 6, multiply 13, VCO 936 MHz). No divider of the
-video PLL lies between 50.4 and 63 MHz, and 63 MHz did not meet timing with
-the board's logic about 95% used (section 12), so the core clock is
-**unrelated to the pixel clock** (2.32 core clocks per pixel, at any phase).
+67.5 MHz directly (divide 2, multiply 5, VCO 1,080 MHz). The core clock is
+**unrelated to the pixel clock** (2.68 core clocks per pixel, at any phase).
 
 Pixel edges are counted in a 2-bit Gray code (00, 01, 11, 10) in the pixel
 domain. Two core-domain synchronizer stages sample it; because only one bit
 changes per edge, a sample is always the old or the new count. Each change
 advances core scanout once, one to two core clocks after the edge. When
 scanout marks the new pixel, the top stores color and sync in one of four
-slots, indexed by that count, at most five core clocks (85.5 ns) after the
+slots, indexed by that count, at most five core clocks (74.1 ns) after the
 edge. Each pixel edge registers the slot written three edges earlier
 (119 ns after its edge; the complement of the previous count) and drives the
 TMDS encoders from that register. That slot is rewritten only after the next
@@ -176,7 +180,7 @@ edge. Color and sync are therefore delayed by two pixels alike. Timing
 analysis treats the two PLLs as asynchronous clock groups; these synchronizers
 and slots are the only core/pixel crossings besides the reset synchronizers.
 The board-wrapper regression runs both PLL models at their nominal
-frequencies, checks the slot-write margin (closest write 50.8 ns before
+frequencies, checks the slot-write margin (closest write 60.1 ns before
 capture with the wrapper's one-cycle scanout model), a +1 sequence of pixel
 values at the encoder and exactly one pixel per physical pixel clock across
 eight reset-release offsets. The core's rendered pixels drive HDMI.
@@ -186,7 +190,7 @@ raster replaced this profile during bus diagnosis. It is historical and is no
 longer built. Clock profiles are compile-time constants: the image contains one
 configuration, with no runtime mode or duplicate compatibility hardware. The
 host supplies its independent clock, with a design ceiling of 25.2 MHz pending
-electrical validation. Board capabilities report **58,500,000 core Hz**,
+electrical validation. Board capabilities report **67,500,000 core Hz**,
 host-divider metadata 0 (independent clock) and pixel divider 2.
 
 Configuration initializes an eight-bit power-on delay. The board reset button
@@ -200,29 +204,33 @@ player or built-in demo scene.
 
 SDRAM commands, address, masks, DQ output and output enable are registered on
 the core rising edge. An ODDR forwards an inverted core clock, giving output
-signals approximately half a core period (8.5 ns) before the chip sampling
+signals approximately half a core period (7.4 ns) before the chip sampling
 edge. Input DQ is registered on the core **falling** edge, which is the chip
 clock edge whose beat it samples. A READ registered on rising edge e reaches
 the chip at T0 = e+0.5, so CAS-latency-3 beat zero belongs to T3 = e+3.5;
 the beat for chip edge Tk is valid from tAC after Tk-1 until tOH after Tk.
 The falling-edge register samples it at Tk less the clock-out and DQ-in
-delays, so the board tolerates about −2.5 to 11.6 ns of combined delay at
-58.5 MHz (tAC 5.5 ns, tOH 2.5 ns). The controller reads that register on the
+delays, so the board tolerates about −2.5 to 9.3 ns of combined delay at
+67.5 MHz (tAC 5.5 ns, tOH 2.5 ns; 11.6 ns at 58.5 MHz). A diagnostic
+rebuild of the current image with its pads constrained (same placement and
+Fmax) gave 4.1 ns clock-out and 0.7 ns DQ-in on every data pin, about 4.8 ns
+together, and commands and write data 8.4 ns before the chip's clock edge. Those are Gowin's slow-corner estimates,
+not measurements, and the build itself does not check them. The controller reads that register on the
 next rising edge, CAS latency + 1 edges after the READ, the same cycle as
 the 50.4 MHz design. A rising-edge capture, as used at 50.4 MHz, leaves only
 half a period less both delays. Taking the following falling-edge sample
 returns the next beat: the first 58.5 MHz image did that and shifted every
 read by one word (section 12). The board testbench models tAC, tOH and
-1–10 ns of board delay and checks that each beat reaches the core on the
+1–9 ns of board delay and checks that each beat reaches the core on the
 controller's edge. Output registers are not cleared by GPU logic
 reset, allowing already-issued write tails to drain.
-The board waits **11,800 core cycles (201.7 us)** before SDRAM initialization
-and uses refresh interval **906 cycles (15.49 us)** with the controller's
+The board waits **13,600 core cycles (201.5 us)** before SDRAM initialization
+and uses refresh interval **1,046 cycles (15.50 us)** with the controller's
 early-service guard. Both meet the
 200 us and 15.6 us requirements; they were chosen from equivalent values by
 a synthesis and routing sweep (section 12). CAS3 and BL8 use the
 controller's default bank timings (tRP/tRCD 3, tRFC 9, tRAS 6, tRC 9 cycles,
-at least 51.3, 153.8, 102.6 and 153.8 ns at 58.5 MHz). These are implemented
+at least 44.4, 133.3, 88.9 and 133.3 ns at 67.5 MHz). These are implemented
 logical timings; Gowin does not time the SDRAM pads, and their margins still
 require physical-board measurement.
 
@@ -549,7 +557,15 @@ For each tile the current executor fetches the tile entry, then:
      (section 6). It can reject the tile without starting the renderer. A
      two-triangle record runs setup and drawing twice from one fetch.
   3. Runs the primitive in the tile and drains its fragment work before
-     changing draw state.
+     changing draw state. **The next one is prepared meanwhile** (since
+     2026-12-24): the renderer keeps its own copy of the draw it is
+     rendering, so the executor fetches the next record and the setup unit
+     writes its planes to the other half of the plane memories and its edges
+     to waiting registers. The renderer takes them when the current draw has
+     drained. Draw order and results do not change. A tile is stored only
+     after its last draw. If a list holds a bad record, earlier draws may
+     still run when the pass faults; if one of those faults too, either code
+     may be reported.
   4. Streams each tile row back to SDRAM in one 16-word color request and,
      unless depth is discarded, one 32-word D24 request. Each accepted clock
      supplies one RGB565 pair or one depth word.
@@ -591,8 +607,8 @@ coverage.
 ### Record setup
 
 [`nano_record_setup.sv`](../rtl/gpu/nano_record_setup.sv) reads a record as it
-streams from SDRAM. Header, texture and state fields become live wires for the
-renderer, the points enter a four-entry ring, and depth, color and plane words
+streams from SDRAM. Header, texture, state and effect fields are offered to the
+renderer, which copies them when it takes the draw. The points enter a four-entry ring, and depth, color and plane words
 wait in one native RAM. For the current tile it then works out:
 
 1. **Window.** The pixel-center box of the points, intersected with the tile
@@ -615,9 +631,9 @@ A plane's value at a pixel is measured from the strip's third corner, so it
 does not depend on the tile that computes it and both triangles of a strip
 share it. For the second triangle the same program runs again on corners 1 to
 3. One signed 44×16 multiplier, one 58-bit accumulator and the divider do all
-arithmetic, and results go straight into the idle renderer. Setup takes 77
-clocks per reference on average and at most 280 in the 6,000-record block
-test. [`derive_triangle()`](../reference/src/setup.cpp) is the arithmetic
+arithmetic. Results go into the half of the plane memories the renderer is not
+using. Setup takes 81 clocks per reference on average and at most 295 in the
+6,000-record block test. [`derive_triangle()`](../reference/src/setup.cpp) is the arithmetic
 contract. A malformed record faults the pass with code 6 before it draws.
 
 This unit replaces the 0.3 kind-4 setup unit, the renderer's own edge
@@ -635,29 +651,31 @@ is even and the next pixel is inside the same clipped row. Odd initial
 pixels and single-pixel tails use one issue. An aligned pair shares the
 constant RGB565 and D24 values. With depth testing enabled, it reads both
 parity banks at the same local word address and compares each stored D24
-value independently. An accepted lane writes only its enabled attachments.
-The existing pending sample stage retires both lanes before the next
-primitive. Clip boundaries, row transitions, reset and fault suppression
+value independently. One register separates that comparison from the write
+enables; a draw covers a pixel once, so nothing reads the pixel in between.
+An accepted lane writes only its enabled attachments. Both lanes retire
+before the next primitive. A blended rectangle issues one sample per clock. Clip boundaries, row transitions, reset and fault suppression
 follow the same rules for single samples and pairs. This uses the existing
 four attachment RAMs of the set.
 
 | Quantity | Stored plane scale |
 | --- | --- |
 | Depth in D24 code units | 16 fractional bits |
-| Gouraud R, G, B channel codes | 16 fractional bits |
+| Gouraud R, G, B channel codes, amount of added color | 16 fractional bits |
 | Normalized reciprocal W, `q` | 37 fractional bits |
 | Perspective attributes `U=u*q`, `V=v*q` | 27 fractional bits |
 
 **Plane registers keep only the bits a covered pixel can need:** 42 for
-depth, 28 per color, 40 for `q` and 45 for `U` and `V`. A covered pixel lies
+depth, 28 per color and for the added-color amount, 40 for `q` and 45 for `U` and `V`. A covered pixel lies
 inside the triangle, so its value lies between the corner values and is exact.
 Outside the triangle the stepping may wrap without a fault. A plane that does
 not match its corners gives wrong values, or a texture fault from the
 reconstruction range checks.
 
 Each plane's four words (first value, X step, Y step, four X steps) sit in
-native **512×32 SDPB banks**: one bank per color plane and two for each wider
-plane, **11 banks** in all. Registered reads anticipate the next accepted
+native **512×32 SDPB banks**: one bank per color plane, one for the
+added-color amount and two for each wider plane, **12 banks** in all. Each
+holds two draws: the one being rendered and the next. Registered reads anticipate the next accepted
 raster step, including row changes and backpressure, instead of inserting a
 read bubble between pixels.
 
@@ -768,13 +786,56 @@ passes independently of depth-write enable. A depth-only draw can still need
 texture sampling when its key determines whether depth may be written.
 
 For a covered fragment, the renderer determines depth, performs the selected
-comparison, samples/shades if required, rejects the raw key if enabled, then
-commits the enabled color/depth writes. A rejected/keyed fragment changes
+comparison, samples/shades if required, rejects the raw key if enabled, blends
+the color if requested, then commits the enabled color/depth writes. A rejected/keyed fragment changes
 neither attachment. Ordered retirement and draining between primitive state
 changes preserve draw order and depth visibility.
 
-The current implementation does not provide alpha blending, stencil, MSAA,
-bilinear filtering, mipmaps, multitexturing, fog or a programmable shader.
+### Blending
+
+A draw can combine its finished color with the pixel already in the tile
+(since 2026-12-24). Per RGB565 channel, with `new` the draw's color after
+packing to RGB565 and `old` the stored one:
+
+```text
+result = min(channel maximum, (new*A + old*B + 128) >> 8)
+```
+
+| Mode | A | B | Typical use |
+| --- | --- | --- | --- |
+| Replace | – | – | Solid draws; the default |
+| Opacity | `16*opacity` | `256 - 16*opacity` | Glass, water, fades |
+| Additive | `16*opacity` | 256 | Glows, fire, sparks |
+| Darken | 0 | `new` expanded to 8 bits plus its top bit | Shadows, tints |
+
+Opacity is one value from 0 to 16 for the whole draw; there is no opacity per
+vertex or per texel. Every primitive can blend, textured or not. The depth
+test, depth write and color key work as for solid draws, so transparent draws
+belong after the solid ones, back to front, with depth write off. The old
+color comes from the tile memory on the chip: blending adds no SDRAM traffic,
+and a tile's stored picture is loaded only if the pass loads color. A strip
+whose two triangles overlap on screen blends twice there. A blend pipeline of
+six multipliers after the ordered commit keeps one pixel per clock.
+
+### Added color
+
+A textured triangle with corner colors can also add a color. Each corner
+gives an amount from 0 to 255, interpolated like the corner colors:
+
+```text
+color = min(255, round((texture*corner + added*amount) / 255))
+```
+
+It is computed before packing and blending. With corner colors scaled by
+`1 - fog` and an amount of `fog`, it gives distance fog in one draw; it also
+gives highlights and flashes. An added color of black costs no setup time.
+Other draws ignore it.
+
+### Not provided
+
+The current implementation does not provide opacity per texel or per vertex,
+stencil, MSAA, bilinear filtering, mipmaps, multitexturing or a programmable
+shader.
 Textures are RGB565 with power-of-two dimensions from 1 through 1024 and
 validated pitch/extent. U and V independently select clamp or repeat; sampling
 uses nearest texels after perspective reconstruction.
@@ -815,7 +876,8 @@ writes two texels directly to the data bank on that edge. A full line
 uses eight writes. A short final line fills its remaining words with
 zero without extending the SDRAM request past the allocation. The line
 becomes valid only
-after all writes and successful completion of the declared response.
+after all writes and successful completion of the declared response; its valid
+bit is written one clock later, while the waiting lookup already uses it.
 Refill-tag forwarding avoids a same-address RAM collision or replay
 bubble for the retained demand. Younger work waits while the shared SDRAM
 service refills the line.
@@ -831,15 +893,18 @@ refill scheduling intact.
 
 The textured fragment path retains up to **64 contexts**, using three native
 RAM banks: a 512×36 `SDPX9B` bank holds the 34-bit attachment address/depth
-metadata, a 512×32 `SDPB` bank holds the 24-bit RGB factor, and a 1024×16 bank
+metadata, a 512×32 `SDPB` bank holds the 24-bit RGB factor and the 8-bit added-color
+amount, and a 1024×16 bank
 holds the shaded result. Retirement and factor lookup retain separate native
 read schedules. Tags preserve correspondence through
 perspective reconstruction, texture fetch and shading. Three native
-multipliers calculate RGB modulation. Raw RGB565 key comparison occurs before
+multipliers calculate RGB modulation and three more the added color, in four
+clocks. Raw RGB565 key comparison occurs before
 modulation and before a depth commit.
 
 Input capacity uses the retained depth stage's downstream space rather than
-the current depth comparison. Rejected samples still leave that stage, but
+the current depth comparison. Rejected samples still leave that stage (their context is marked one clock
+later), but
 when the downstream path is blocked a replacement can arrive one edge later.
 Warm passing and rejecting streams retain initiation interval one. This keeps
 the depth-RAM comparison out of the rasterizer's input-ready control path.
@@ -1147,7 +1212,7 @@ query execution, then serializes the other foreground fields while ordered
 execution holds them stable. Immutable capabilities are serialized directly.
 The diagnostic core cycle counter and its reply snapshot are physically
 48 bits. The unchanged u64 wire slot zero-extends the upper 16 bits and wraps
-modulo 2^48 (about 55.7 days at 58.5 MHz); hard reset restarts it. This storage
+modulo 2^48 (about 48.3 days at 67.5 MHz); hard reset restarts it. This storage
 reduction does not affect rendering arithmetic or command sequence/epoch widths.
 The wire result remains a coherent snapshot. Sideband reads use the
 acknowledged core snapshot bank held unchanged until the next request; refresh
@@ -2083,7 +2148,7 @@ reference's address range one clock later, from a register, raised that.
 
 | Gowin version, placement/routing | Core Fmax | Host Fmax | Pixel Fmax | Logic (placed) | Registers | BSRAM | Board gates |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| [V1.9.8.11, 1/2](../docs/hardware/tang20k-board.json) | 69.057 MHz | 29.833 MHz | 84.488 MHz | 16,482/20,736 (80%) | 8,250 | 40/46 | Pass |
+| V1.9.8.11, 1/2 | 69.057 MHz | 29.833 MHz | 84.488 MHz | 16,482/20,736 (80%) | 8,250 | 40/46 | Pass |
 | V1.9.8.11, 2/2 | 68.977 MHz | 30.035 MHz | 78.677 MHz | 16,482/20,736 (80%) | – | 40/46 | Not selected |
 | V1.9.8.11, 2/1 | – | – | – | – | – | – | No route |
 | V1.9.11.03, 1/0 | 59.859 MHz | 25.965 MHz | 91.431 MHz | 16,077/20,736 (78%) | – | 40/46 | Not selected |
@@ -2095,22 +2160,64 @@ The route verified 26 package pins and passed the core, pixel and host-capture
 gates. The only violations are the same 6 reset-release paths: power-on counter
 into the two pixel reset flip-flops (−2.204 ns) and pixel reset into the four
 serializers (−0.257 ns). Under the
-user's rule the faster toolchain is kept, so `make tang20k` selects V1.9.8.11 at
-1/2; its provenance stays unverified (`AGENTS.md`). The
+user's rule the faster toolchain is kept, V1.9.8.11 at 1/2; its provenance stays unverified (`AGENTS.md`). The
 SDRAM service now also keeps a write from starting while another client's read
 is still in flight, which the earlier sources did not check.
 
-The image (SHA-256 `dc428694…ef5d35`) is the repository programming image
-`bitstreams/tangnano20k/nano-gpu.fs`, with its
-[functional report](../docs/hardware/tang20k-functional.json) and
-[programming-file check](../docs/hardware/tang20k-bitstream-check.json). All 23
-build inputs its board report records match the committed sources. On
+The image (SHA-256 `dc428694…ef5d35`) was the repository programming image
+until the 67.5 MHz build below; the file and its reports are at commit
+`83d9a37`. All 23 build inputs its board report records match the sources of
+that commit. On
 2026-12-24 it was written to the board's SPI flash with `make tang20k-flash`,
 verified, and the FPGA reloaded it with status `0x6020` and user code `0x7738`.
 With the ported firmware and programs, the user reported that it works 100%;
 frame rates on the board have not been recorded. SDRAM read timing has depended
 on placement before, so another build needs its own board check. The previous repository image and its reports are
 at commit `b1ca259`.
+
+### 67.5 MHz, next-draw setup, blending and added color (2026-12-24)
+
+The core PLL moves from 58.5 to 67.5 MHz (section 1), the next triangle is
+set up while one draws (section 5), and draws can blend and add a color
+(section 7). At 67.5 MHz the first complete builds of this RTL reached 52 to
+67 MHz. Three registers fixed that: between the tile's depth comparison and
+its write enables, between a rejected fragment and its context flags, and
+between a finished texture refill and the line's valid bit. None changes the
+one-pixel-per-clock rate or a frame time in the replays of section 13.
+
+Complete `tang20k_top` builds, placement/routing 1/2, differing only in the
+SDRAM power-up and refresh constants:
+
+| Gowin version, power-up / refresh cycles | Core Fmax | Host Fmax | Pixel Fmax | Logic | Result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| [V1.9.8.11, 13,600 / 1,046](../docs/hardware/tang20k-board.json) | 76.237 MHz | 32.448 MHz | 86.070 MHz | 17,131/20,736 (83%) | Selected; board gates pass |
+| V1.9.8.11, 13,900 / 1,045 | 74.542 MHz | 31.381 MHz | 97.569 MHz | 16,920/20,736 | Not selected |
+| V1.9.8.11, 14,000 / 1,044 | 72.913 MHz | 30.264 MHz | 81.370 MHz | 16,815/20,736 | Not selected |
+| V1.9.8.11, 13,850 / 1,047 | 72.770 MHz | 32.387 MHz | 83.334 MHz | 17,131/20,736 | Not selected |
+| V1.9.8.11, 14,100 / 1,032 | 72.385 MHz | 32.534 MHz | 85.932 MHz | 16,780/20,736 | Not selected |
+| V1.9.8.11, 13,700 / 1,050 | 71.357 MHz | 32.568 MHz | 78.780 MHz | 16,858/20,736 | Not selected |
+| V1.9.8.11, 13,800 / 1,048 | 71.228 MHz | 30.795 MHz | 84.683 MHz | 16,833/20,736 | Not selected |
+| V1.9.8.11, 13,950 / 1,042 | 69.610 MHz | 34.369 MHz | 81.208 MHz | 16,946/20,736 | Not selected |
+| V1.9.8.11, 13,750 / 1,049 | 69.519 MHz | 33.695 MHz | 88.923 MHz | 16,987/20,736 | Not selected |
+| V1.9.8.11, 13,650 / 1,040 | – | – | – | – | No route (15 nets) |
+| V1.9.11.03, 13,800 / 1,048 | 71.736 MHz | 28.933 MHz | 83.908 MHz | 16,889/20,736 | Not selected |
+| V1.9.11.03, 13,700 / 1,050 | 66.281 MHz | 24.941 MHz | 85.464 MHz | 16,750/20,736 | Timing fails |
+
+The selected build uses 8,873 registers, 41/46 BSRAM and 80% DSP. It
+verified 26 package pins and passed the core, pixel and host-capture gates.
+The only violations are the same 6 reset-release paths as before: power-on
+counter into the two pixel reset flip-flops (−2.579 ns) and pixel reset into the
+four serializers (−0.451 to −0.446 ns). Compared with the image before it, the new
+functions take about 649 logic cells, one BSRAM and nine 18×18
+multipliers.
+
+The image (SHA-256 `5fe159b7…205dd9`) is the repository programming image
+`bitstreams/tangnano20k/nano-gpu.fs`, with its
+[functional report](../docs/hardware/tang20k-functional.json) and
+[programming-file check](../docs/hardware/tang20k-bitstream-check.json).
+**It has not been written to a board.** Gowin does not time the SDRAM pads,
+and the read window is 2.3 ns narrower than at 58.5 MHz (section 1), so only a
+board run can show that SDRAM reads work.
 
 ## 13. Simulator, reference and performance evidence
 
@@ -2162,10 +2269,10 @@ retains the original blackout regression and pre-area-optimization counts.
 
 The measurements in this section and the board-profile comparisons after it
 predate the 58.5 MHz profile of 2026-12-04 and were taken at 50.4 MHz. The
-current board-core build (`gpu-rtl.py --board-core`) instead runs a 58.5 MHz
-core with pixel and virtual-host ticks on 252 of every 585 core clocks (gaps
+current board-core build (`gpu-rtl.py --board-core`) instead runs a 67.5 MHz
+core with pixel and virtual-host ticks on 252 of every 675 core clocks (gaps
 of two and three) and a one-cycle SDRAM read delay, and its benchmark reports
-milliseconds at 58.5 MHz.
+milliseconds at 67.5 MHz.
 
 `nano-gpu-rtl --benchmark` times passes and a copy on the board-profile core
 (50.4 MHz core, 25.2 MHz pixel and virtual host, refresh interval 787) and
@@ -2813,6 +2920,33 @@ behind this RTL compare 6,000 records of setup, 203 tiles and 2,400 random
 records with the reference bit by bit, and 24 marked uploads during passes.
 These are simulator times without CPU work, not board measurements.
 
+### Next-draw setup at 67.5 MHz (2026-12-24)
+
+GPU drawing time of recorded frames in the RTL simulator, without uploads or
+CPU work. All nine pictures are identical to those of the previous image's RTL.
+
+| Frame | Previous image, 58.5 MHz | With next-draw setup, 58.5 MHz | Current image, 67.5 MHz | Change |
+| --- | ---: | ---: | ---: | ---: |
+| DRIVE LAB, bank | 38.8 ms | 30.9 ms | 26.7 ms | −31% |
+| DRIVE LAB, market | 37.6 ms | 29.7 ms | 25.7 ms | −32% |
+| MC10, forest | 27.2 ms | 22.1 ms | 19.0 ms | −30% |
+| MC10, turning | 26.1 ms | 22.0 ms | 18.9 ms | −27% |
+| MC10, looking down | 16.5 ms | 14.9 ms | 12.9 ms | −22% |
+| HL1, c2a5 | 17.9 ms | 16.1 ms | 13.8 ms | −23% |
+| HL1, c1a0 walls | 17.2 ms | 15.5 ms | 13.3 ms | −23% |
+| HL1, c1a0 corner | 17.0 ms | 15.1 ms | 12.9 ms | −24% |
+| HL1, c1a0 people | 14.2 ms | 12.7 ms | 11.0 ms | −23% |
+
+Effects cost little where they are used. A textured mesh of 40-pixel squares
+over the whole screen, at 58.5 MHz: 14.6 ms plain, 14.6 ms at 50% opacity,
+14.8 ms with fog as added color, and 19.4 ms with fog as a second additive
+draw. One untextured rectangle over the whole screen takes 10.2 ms solid and
+12.9 to 13.7 ms blended.
+
+The tests behind this RTL compare 6,000 records of setup and 386 tiles with
+the reference model bit by bit, and in the whole-GPU harness 519 blended
+records in random passes. These are simulator times, not board measurements.
+
 ## 14. Build, verify and reach the board
 
 For a Windows MSYS2 UCRT64 checkout, first complete the package upgrade described
@@ -2908,9 +3042,9 @@ a measured silicon frequency limit or 30 FPS scenes.
 | [`tang20k.cst`](../rtl/board/tang20k.cst), [`tang20k-sip.json`](../rtl/board/tang20k-sip.json) | External QN88 constraints and expected fixed embedded SDRAM terminals |
 | [`nano_gpu_core.sv`](../rtl/gpu/nano_gpu_core.sv) | Command executor, pass controller, heap fetch, uploads during a pass, overlapped tile and COPY writes, overlapped presentation, recovery |
 | [`nano_host_link.sv`](../rtl/gpu/nano_host_link.sv) | Host clock crossing, bounded native FIFOs, parser and packet leases |
-| [`nano_record_setup.sv`](../rtl/gpu/nano_record_setup.sv) | Draw-record reader and per-tile setup: validation, window, orientation/culling, edges, tile rejection, corner gradients and plane values |
-| [`nano_tile_renderer.sv`](../rtl/gpu/nano_tile_renderer.sv) | Native tile attachments, coverage with row exit and uncovered steps, interpolation and 2D walking |
-| [`nano_fragment_pipeline.sv`](../rtl/gpu/nano_fragment_pipeline.sv) | Textured contexts, ordered depth/key/shading commits |
+| [`nano_record_setup.sv`](../rtl/gpu/nano_record_setup.sv) | Draw-record reader and per-tile setup of the next draw: validation, window, orientation/culling, edges, tile rejection, corner gradients and plane values |
+| [`nano_tile_renderer.sv`](../rtl/gpu/nano_tile_renderer.sv) | Native tile attachments, coverage with row exit and uncovered steps, interpolation, 2D walking and blending |
+| [`nano_fragment_pipeline.sv`](../rtl/gpu/nano_fragment_pipeline.sv) | Textured contexts, ordered depth/key/shading/added-color commits |
 | [`uv_pipeline.v`](../rtl/uv_pipeline.v), [`uv_mult.v`](../rtl/uv_mult.v) | Selected exact integer-texel path, separate generic Q16 path, native delay RAMs and multipliers |
 | [`nano_texture_cache.sv`](../rtl/gpu/nano_texture_cache.sv) | Pitched texture addressing, cache hits and refills |
 | [`nano_sdram_service.sv`](../rtl/gpu/nano_sdram_service.sv) | Physical SDRAM transactions, early command release with two payload slots, timing, refresh and arbitration |

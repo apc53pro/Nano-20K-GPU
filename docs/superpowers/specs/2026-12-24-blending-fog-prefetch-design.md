@@ -1,8 +1,10 @@
 # Blending, added color and faster drawing
 
-Status: design with a measured prototype. Nothing here is on the board or in
-the firmware. The prototype is RTL on the local branch `claude/blend-prefetch`,
-each feature behind its own macro.
+Status: built on 2026-12-24 with every feature permanent (the macros are gone),
+at a 67.5 MHz core clock. The board gates and simulations pass; it has not run
+on a board, and the firmware and SDK do not use the effects yet. The numbers
+in section 5 are the prototype's, at 58.5 MHz. The guides in
+`GPU_DOCUMENTATION/` describe the result and its measurements.
 
 ## What it is for
 

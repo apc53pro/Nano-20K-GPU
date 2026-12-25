@@ -27,7 +27,7 @@
 
 namespace {
 #ifdef NANO_GPU_BOARD_PROFILE
-constexpr std::uint64_t kBenchClockHz = 58500000; // Tang board core
+constexpr std::uint64_t kBenchClockHz = 67500000; // Tang board core
 #else
 constexpr std::uint64_t kBenchClockHz = 50400000; // nominal label only
 #endif
@@ -153,11 +153,11 @@ public:
     void tick(bool check_fault = true) {
         dut.clk = 0; dut.eval(); context.timeInc(1); if (trace) trace->dump(context.time());
 #ifdef NANO_GPU_BOARD_PROFILE
-        // Board profile: 58.5 MHz core with 25.2 MHz external pixel ticks and
-        // virtual host, 252 of every 585 core cycles (gaps of 2 and 3).
+        // Board profile: 67.5 MHz core with 25.2 MHz external pixel ticks and
+        // virtual host, 252 of every 675 core cycles (gaps of 2 and 3).
         board_ticks += 252u;
-        const bool next_host = board_ticks >= 585u;
-        if (next_host) board_ticks -= 585u;
+        const bool next_host = board_ticks >= 675u;
+        if (next_host) board_ticks -= 675u;
         dut.pixel_advance = next_host;
 #else
         const bool next_host = (cycles & 3u) >= 2u;
@@ -1334,7 +1334,7 @@ std::vector<RecordDraw> sphere_triangles(int level, float cx, float cy, float ra
 // small and sliver shapes, both windings, some culled, zero-area and
 // screen-edge cases, depth-tested with mixed flags and functions.
 std::vector<RecordDraw> random_records(unsigned seed, unsigned count, const std::shared_ptr<Image>& image,
-                                       const hw::TextureDescriptor& descriptor) {
+                                       const hw::TextureDescriptor& descriptor, bool effects = false) {
     std::uint64_t state = seed * 0x9e3779b97f4a7c15ull + 1;
     const auto next = [&state](std::uint32_t bound) {
         state = state * 6364136223846793005ull + 1442695040888963407ull;
@@ -1383,6 +1383,28 @@ std::vector<RecordDraw> random_records(unsigned seed, unsigned count, const std:
             render.address_v = next(2) ? AddressMode::Repeat : AddressMode::Clamp;
             if (next(2)) render.color_key = image->at(0, 0);
         }
+        if (effects) {
+            render.blend = static_cast<Blend>(next(4)); render.opacity = next(opacity_max + 1);
+            if (next(2)) render.added_color = {static_cast<std::uint8_t>(next(256)), static_cast<std::uint8_t>(next(256)),
+                                               static_cast<std::uint8_t>(next(256))};
+            for (auto& amount : strip.added) amount = static_cast<std::uint8_t>(next(256));
+            if (i % 4 == 0) { // A rectangle, line or sprite instead.
+                auto flat = render; flat.shade = ShadeMode::Flat; flat.texture.reset(); flat.color_key.reset();
+                const Point a{cx % 640, cy % 480}, b{static_cast<int>(next(640)), static_cast<int>(next(480))};
+                const std::uint32_t depth = next(1u << 24);
+                const auto kind = next(3);
+                Primitive primitive = Line{a, b, flat, depth};
+                if (kind == 1) primitive = Rect{{a.x, a.y, a.x + 1 + static_cast<int>(next(200)), a.y + 1 + static_cast<int>(next(90))}, flat, depth};
+                if (kind == 2) {
+                    flat.texture = image; flat.shade = next(2) ? ShadeMode::TextureReplace : ShadeMode::TextureFlatModulate;
+                    primitive = Sprite{{a.x, a.y, a.x + 32, a.y + 16}, 0, 0, flat, depth};
+                }
+                const auto box = primitive_bounds(primitive);
+                result.push_back({hw::encode_record(primitive, kind == 2 ? std::optional(descriptor) : std::nullopt), box,
+                                  box.empty() ? std::vector<Primitive>{} : std::vector<Primitive>{primitive}});
+                continue;
+            }
+        }
         bool pair = next(3) == 0;
         if (texture) {
             // Planes from three projected corners. A strip's fourth corner
@@ -1412,6 +1434,7 @@ std::vector<RecordDraw> random_records(unsigned seed, unsigned count, const std:
             TriangleSource source;
             for (unsigned k = 0; k < 3; ++k) {
                 source.points[k] = strip.points[k]; source.depth[k] = strip.depth[k]; source.colors[k] = strip.colors[k];
+                source.added[k] = strip.added[k];
             }
             source.depth_plane = strip.depth_plane; source.q = strip.q; source.u = strip.u; source.v = strip.v;
             source.cull_negative = strip.cull_negative;
@@ -1419,6 +1442,32 @@ std::vector<RecordDraw> random_records(unsigned seed, unsigned count, const std:
         }
     }
     return result;
+}
+
+// Blending and added color of the whole GPU against the oracle, over cleared
+// and over loaded pixels, with exact and one-tile-too-large binning.
+void effects_test(Simulation& simulation) {
+    auto image = std::make_shared<Image>(32, 16, 64);
+    for (int y = 0; y < 16; ++y) for (int x = 0; x < 32; ++x)
+        image->at(x, y) = (x ^ y) & 4 ? static_cast<std::uint16_t>(x * 1931 + y * 7919 + 77) : std::uint16_t{0x4d2};
+    const hw::TextureDescriptor descriptor{hw::memory_bytes - 4096, 32, 16, 64};
+    std::vector<std::uint8_t> texels(16 * 64);
+    for (int y = 0; y < 16; ++y) for (int x = 0; x < 32; ++x) hw::write_u16(texels, y * 64 + x * 2, image->at(x, y));
+    std::uint32_t sequence = 1;
+    for (std::size_t offset = 0; offset < texels.size(); offset += 512)
+        simulation.send(hw::encode_packet(hw::Opcode::WriteHeap, sequence++, hw::encode_heap_upload(
+            descriptor.base + static_cast<std::uint32_t>(offset),
+            std::vector<std::uint8_t>(texels.begin() + offset, texels.begin() + offset + 512))));
+    Renderer oracle;
+    for (const int round : {0, 1, 2}) {
+        Pass pass; pass.target = 1; pass.clear_color = 0x7a51;
+        if (round != 0) pass.color_load = pass.depth_load = LoadOp::Load;
+        auto records = record_pass(random_records(round + 31, 250, image, descriptor, true), pass, round == 1 ? 1 : 0, sequence);
+        simulation.render(records.program);
+        oracle.render(records.oracle, RenderMode::Monolithic); simulation.compare(oracle);
+        std::cout << "PASS effects round " << round << ": " << records.records << " blended records, " << records.references
+                  << " references match the oracle\n";
+    }
 }
 
 void benchmark(Simulation& simulation, const std::string& stats, bool profile) {
@@ -1432,7 +1481,7 @@ void benchmark(Simulation& simulation, const std::string& stats, bool profile) {
         {17, "ENTRY_CMD"}, {18, "ENTRY_DATA"}, {19, "ENTRY_DONE"}, {20, "TILE_INIT"},
         {21, "LOAD_CMD"}, {22, "LOAD_DATA"}, {23, "LOAD_DONE"}, {25, "REF_BUFFER"}, {28, "REF_CMD"}, {29, "REF_DATA"},
         {30, "REF_DONE"}, {31, "RECORD_CMD"}, {32, "RECORD_DATA"}, {33, "RECORD_DONE"},
-        {34, "DRAW_START"}, {35, "DRAW_WAIT"}, {36, "STORE_CMD"}, {24, "PASS_DRAIN"}, {79, "SETUP"}, {44, "REPLY"},
+        {34, "DRAW_START"}, {36, "STORE_CMD"}, {24, "PASS_DRAIN"}, {79, "SETUP"}, {44, "REPLY"},
         {53, "COPY_READ_CMD"}, {54, "COPY_READ_DATA"}, {55, "COPY_READ_DONE"},
         {58, "COPY_WRITE_CMD"}, {59, "COPY_WRITE_DATA"}, {60, "COPY_WRITE_DONE"},
         {63, "UPLOAD_STAGE_LOW"}, {64, "UPLOAD_STAGE_HIGH"}, {71, "UPLOAD_STAGE_MASK"},
@@ -1655,7 +1704,11 @@ int main(int argc, char** argv) {
         if (!options.headless) throw std::runtime_error("built without SDL2; use --headless or rebuild with SDL2 development files");
 #endif
         Simulation simulation(options.trace, options.scanout_log); Renderer oracle;
-        if (options.self_test) { self_test(simulation); return 0; }
+        if (options.self_test) {
+            self_test(simulation);
+            Simulation fresh{""}; effects_test(fresh);
+            return 0;
+        }
         if (options.benchmark) { benchmark(simulation, options.stats, options.profile); return 0; }
 #ifdef NANO_GPU_RTL_SDL
         if (presenter) simulation.pump = [&] {

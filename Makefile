@@ -47,8 +47,8 @@ tang20k-test:
 	$(PYTHON) scripts/check-tang20k.py --build-dir "$(BUILD_DIR)/tang20k"
 
 # Board image: Gowin EDA (see AGENTS.md). GOWIN_SH overrides the gw_sh path.
-# 58.5 MHz core from its own PLL. Compact draw records (2026-12-24): V1.9.8.11
-# at placement/routing 1/2 reaches an estimated 69.057 MHz, at 2/2 68.977 MHz.
+# 67.5 MHz core from its own PLL (2026-12-24): V1.9.8.11 at placement/routing
+# 1/2 reaches an estimated 76.237 MHz.
 GOWIN_SH ?= C:/Gowin/Gowin_V1.9.8.11_Education/IDE/bin/gw_sh.exe
 # Placement/routing options (a build choice, not a hardware mode).
 TANG20K_PLACE ?= 1

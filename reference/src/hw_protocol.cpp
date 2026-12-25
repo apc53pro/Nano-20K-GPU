@@ -40,7 +40,8 @@ void validate_state_fields(const RenderState& state) {
     if (static_cast<unsigned>(state.shade) > static_cast<unsigned>(ShadeMode::TextureGouraudModulate) ||
         static_cast<unsigned>(state.depth_func) > static_cast<unsigned>(DepthFunc::Always) ||
         static_cast<unsigned>(state.address_u) > static_cast<unsigned>(AddressMode::Repeat) ||
-        static_cast<unsigned>(state.address_v) > static_cast<unsigned>(AddressMode::Repeat))
+        static_cast<unsigned>(state.address_v) > static_cast<unsigned>(AddressMode::Repeat) ||
+        static_cast<unsigned>(state.blend) > static_cast<unsigned>(Blend::Darken) || state.opacity > opacity_max)
         throw std::invalid_argument("unsupported packed render state");
 }
 bool needs_texture(const Primitive& primitive) {
@@ -280,10 +281,11 @@ namespace {
 struct Layout {
     unsigned kind = 0;      // Triangle, Rect, Line, Sprite.
     unsigned points = 0;
-    bool textured = false, key_word = false, scissor = false, colors = false, depth = false;
+    bool textured = false, key_word = false, scissor = false, colors = false, depth = false,
+         effects = false;
     unsigned words() const {
         const bool planes = textured && kind == 0;
-        return 1 + (scissor ? 2 : 0) + (textured ? 1 : 0) + (key_word ? 1 : 0) + points +
+        return 1 + (scissor ? 2 : 0) + (textured ? 1 : 0) + (key_word ? 1 : 0) + points + (effects ? 1 : 0) +
                (depth ? (kind != 0 ? 1 : (planes ? 3 : points)) : 0) + (colors ? points : 0) + (planes ? 9 : 0);
     }
 };
@@ -316,6 +318,7 @@ Layout layout_of(const RenderState& state, unsigned kind, unsigned points, bool 
     result.colors = kind == 0 && state.color_write &&
         (state.shade == ShadeMode::Gouraud || state.shade == ShadeMode::TextureGouraudModulate);
     result.depth = state.depth_test || state.depth_write;
+    result.effects = state.color_write && (state.blend != Blend::Replace || (kind == 0 && adds_color(state)));
     return result;
 }
 template <std::size_t N>
@@ -397,9 +400,12 @@ public:
             auto word = static_cast<std::uint32_t>(list[i].x) | (static_cast<std::uint32_t>(list[i].y) << 16);
             if (i == 0) word |= (state.color_write ? 1u << 14 : 0u) | (state.depth_test ? 1u << 15 : 0u) |
                                 (state.depth_write ? 1u << 30 : 0u) | (state.color_key && layout_.textured ? 1u << 31 : 0u);
-            if (i == 1) word |= (static_cast<std::uint32_t>(state.depth_func) << 14) | (cull ? 1u << 30 : 0u);
+            if (i == 1) word |= (static_cast<std::uint32_t>(state.depth_func) << 14) | (cull ? 1u << 30 : 0u) |
+                                (layout_.effects ? 1u << 31 : 0u);
             put(word);
         }
+        if (layout_.effects) put((layout_.kind == 0 && adds_color(state) ? rgb_word(state.added_color) : 0u) |
+                                 (state.opacity << 24) | (static_cast<std::uint32_t>(state.blend) << 29));
     }
     void plane(const Plane& value, bool depth = false) {
         put(depth ? static_cast<std::uint32_t>(value.seed) : scaled_word(value.seed));
@@ -428,7 +434,8 @@ std::vector<std::uint8_t> encode_corners(const Source& source, const RenderState
         if (layout.textured) record.plane(source.depth_plane, true);
         else for (const auto value : source.depth) record.put(value);
     }
-    if (layout.colors) for (const auto color : source.colors) record.put(rgb_word(color));
+    if (layout.colors) for (unsigned i = 0; i < layout.points; ++i)
+        record.put(rgb_word(source.colors[i]) | (adds_color(state) ? static_cast<std::uint32_t>(source.added[i]) << 24 : 0u));
     if (layout.textured) for (const auto* plane : {&source.q, &source.u, &source.v}) record.plane(*plane);
     return record.finish();
 }
@@ -444,6 +451,7 @@ std::array<TriangleSource, 2> split_strip(const TriangleStrip& strip) {
             triangle.points[i] = strip.points[corners[half][i]];
             triangle.depth[i] = strip.depth[corners[half][i]];
             triangle.colors[i] = strip.colors[corners[half][i]];
+            triangle.added[i] = strip.added[corners[half][i]];
         }
         triangle.depth_plane = strip.depth_plane;
         triangle.q = strip.q; triangle.u = strip.u; triangle.v = strip.v;
@@ -518,6 +526,9 @@ DecodedRecord decode_record(const std::vector<std::uint8_t>& bytes) {
     layout.textured = (header >> 27) & 1u; layout.key_word = (header >> 28) & 1u;
     layout.scissor = (header >> 29) & 1u; layout.colors = (header >> 30) & 1u; layout.depth = (header >> 31) & 1u;
     layout.points = layout.kind == 0 ? (two ? 4 : 3) : (layout.kind == 3 ? 3 : 2);
+    // The second point tells whether an effects word follows the points.
+    const std::size_t second = 2 + (layout.scissor ? 2 : 0) + (layout.textured ? 1 : 0) + (layout.key_word ? 1 : 0);
+    layout.effects = (read_u32(bytes, 4 * second) >> 31) != 0;
     if ((layout.kind != 0 && (two || layout.colors)) ||
         ((layout.kind == 1 || layout.kind == 2) && layout.textured) || (layout.kind == 3 && !layout.textured) ||
         (layout.key_word && !layout.textured) || bytes.size() != 4u * layout.words())
@@ -556,11 +567,18 @@ DecodedRecord decode_record(const std::vector<std::uint8_t>& bytes) {
             if ((state.depth_test || state.depth_write) && !layout.depth)
                 throw std::invalid_argument("record uses depth without depth words");
         } else if (i == 1) {
-            if (((word >> 14) & 3u) == 3 || (word >> 31) != 0) throw std::invalid_argument("invalid depth function");
+            if (((word >> 14) & 3u) == 3) throw std::invalid_argument("invalid depth function");
             state.depth_func = static_cast<DepthFunc>((word >> 14) & 3u);
             strip.cull_negative = (word >> 30) & 1u;
         } else if (spare != 0) throw std::invalid_argument("reserved point bits are set");
         strip.points[i] = {static_cast<int>(word & 0x3fffu), static_cast<int>((word >> 16) & 0x3fffu)};
+    }
+    if (layout.effects) {
+        const auto word = next();
+        state.blend = static_cast<Blend>((word >> 29) & 3u); state.opacity = (word >> 24) & 31u;
+        if ((word >> 31) != 0 || state.opacity > opacity_max) throw std::invalid_argument("invalid effects word");
+        // Only a textured triangle with corner colors has an amount to add.
+        if (layout.textured && layout.colors) state.added_color = word_rgb(word);
     }
     if (layout.kind != 0) {
         const auto depth = layout.depth ? next() >> 8 : 0;
@@ -594,7 +612,10 @@ DecodedRecord decode_record(const std::vector<std::uint8_t>& bytes) {
         if (layout.textured) strip.depth_plane = plane(true);
         else for (unsigned i = 0; i < layout.points; ++i) strip.depth[i] = next();
     }
-    if (layout.colors) for (unsigned i = 0; i < layout.points; ++i) strip.colors[i] = word_rgb(next());
+    if (layout.colors) for (unsigned i = 0; i < layout.points; ++i) {
+        const auto word = next();
+        strip.colors[i] = word_rgb(word); strip.added[i] = static_cast<std::uint8_t>(word >> 24);
+    }
     if (layout.textured) { strip.q = plane(false); strip.u = plane(false); strip.v = plane(false); }
     if (layout.textured) state.shade = layout.colors ? ShadeMode::TextureGouraudModulate :
         (rgb_word(state.color) == 0xffffffu ? ShadeMode::TextureReplace : ShadeMode::TextureFlatModulate);

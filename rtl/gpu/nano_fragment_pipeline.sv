@@ -1,13 +1,13 @@
 // Ordered 64-context textured path. Every retained payload is stored through
 // three native RAM ports. Ready/rejection bits and small handoff
 // registers are explicit RTL state; there is no parallel array readback path.
-module nano_fragment_pipeline #(parameter COORD_BITS = 32, parameter PLANE_BITS = 64, parameter FACTOR_BITS = 24) (
+module nano_fragment_pipeline #(parameter COORD_BITS = 32, parameter PLANE_BITS = 64) (
     input wire clk, input wire reset,
     input wire color_write, input wire depth_test, input wire depth_write,
     input wire [1:0] depth_func, input wire key_enable, input wire [15:0] key_color,
     input wire in_valid, output wire in_ready,
     input wire [9:0] in_address, input wire [23:0] in_depth,
-    input wire [FACTOR_BITS-1:0] in_factor,    // [31:24]: amount of added color
+    input wire [31:0] in_factor,    // [31:24]: amount of added color
     input wire [23:0] added_color,
     input wire signed [PLANE_BITS-1:0] in_u,in_v,in_q,
     input wire in_sprite, input wire signed [31:0] in_source_x,in_source_y,
@@ -38,20 +38,20 @@ module nano_fragment_pipeline #(parameter COORD_BITS = 32, parameter PLANE_BITS 
     reg coordinate_read,coordinate_valid;
     reg [5:0] coordinate_read_slot,coordinate_slot;
     reg signed [COORD_BITS-1:0] coordinate_read_x,coordinate_read_y,coordinate_x,coordinate_y;
-    reg [FACTOR_BITS-1:0] coordinate_factor;
+    reg [31:0] coordinate_factor;
     // A second retained coordinate absorbs the first blocked request. Ready
     // depends only on this registered occupancy, not the cache's tag/miss
     // decision. The main entry still feeds the cache directly on warm runs.
     reg coordinate_skid_valid;
     reg [5:0] coordinate_skid_slot;
     reg signed [COORD_BITS-1:0] coordinate_skid_x,coordinate_skid_y;
-    reg [FACTOR_BITS-1:0] coordinate_skid_factor;
-    reg [FACTOR_BITS-1:0] texture_factor [0:7];
+    reg [31:0] coordinate_skid_factor;
+    reg [31:0] texture_factor [0:7];
     reg [5:0] texture_slot [0:7];
     reg [2:0] texture_head,texture_tail;
     reg [3:0] texture_count;
-    // Added color needs one more clock for its sum.
-    localparam integer SHADE=FACTOR_BITS>24?4:3;
+    // Three clocks of multiplication and one for the sum.
+    localparam integer SHADE=4;
     reg [SHADE-1:0] shade_valid;
     reg [5:0] shade_slot [0:SHADE-1];
 
@@ -89,13 +89,17 @@ module nano_fragment_pipeline #(parameter COORD_BITS = 32, parameter PLANE_BITS 
         .in_valid(uv_input),.in_ready(uv_in_ready),.in_u(64'(depth_u)),.in_v(64'(depth_v)),.in_q(64'(depth_q)),.in_tag(depth_slot),
         .out_valid(uv_valid),.out_ready(uv_ready),.out_u(uv_u),.out_v(uv_v),.out_tag(uv_tag),
         .out_overflow(uv_overflow),.out_invalid_q(uv_invalid));
+    // The metadata learns of a rejection one clock later, which keeps the
+    // depth comparison off its 128 enables.
+    reg reject_late; reg [5:0] reject_slot;
+    always @(posedge clk) begin reject_late<=depth_reject; reject_slot<=depth_slot; end
     assign tex_req_valid=texture_send;
     assign tex_req_x=coordinate_x;assign tex_req_y=coordinate_y;assign tex_req_tag=coordinate_slot;
     assign tex_rsp_ready=texture_count!=0&&!fault&&!reset;
     wire keyed=key_enable&&tex_rsp_texel==key_color;
     wire shade_launch=texture_response&&!keyed;
     wire [5:0] response_slot=texture_slot[texture_head];
-    wire [FACTOR_BITS-1:0] response_factor=texture_factor[texture_head];
+    wire [31:0] response_factor=texture_factor[texture_head];
     wire [7:0] tex_r={tex_rsp_texel[15:11],tex_rsp_texel[15:13]};
     wire [7:0] tex_g={tex_rsp_texel[10:5],tex_rsp_texel[10:9]};
     wire [7:0] tex_b={tex_rsp_texel[4:0],tex_rsp_texel[4:2]};
@@ -106,31 +110,21 @@ module nano_fragment_pipeline #(parameter COORD_BITS = 32, parameter PLANE_BITS 
         .a(shade_launch?{10'b0,tex_g}:18'b0),.b(shade_launch?{10'b0,response_factor[15:8]}:18'b0),.product(product_g));
     nano_mult18 shade_b(.clk(clk),.ce(1'b1),.reset(reset),
         .a(shade_launch?{10'b0,tex_b}:18'b0),.b(shade_launch?{10'b0,response_factor[23:16]}:18'b0),.product(product_b));
-    wire [7:0] out_r,out_g,out_b;
-    generate if(FACTOR_BITS>24) begin:added
-        // texture*factor + added color*amount, rounded once and saturated.
-        wire [7:0] amount=response_factor[FACTOR_BITS-1 -:8];
-        wire [35:0] product [0:2], extra [0:2];
-        assign product[0]=product_r; assign product[1]=product_g; assign product[2]=product_b;
-        wire [7:0] result [0:2];
-        for(genvar c=0;c<3;c=c+1) begin:channel
-            nano_mult18 add_c(.clk(clk),.ce(1'b1),.reset(reset),
-                .a(shade_launch?{10'b0,added_color[8*c +:8]}:18'b0),.b(shade_launch?{10'b0,amount}:18'b0),.product(extra[c]));
-            reg [16:0] sum;
-            always @(posedge clk) sum<={1'b0,product[c][15:0]}+{1'b0,extra[c][15:0]}+17'd128;
-            wire [17:0] rounded={1'b0,sum}+{10'd0,sum[16:8]};
-            assign result[c]=(|rounded[17:16])?8'hff:rounded[15:8];
-        end
-        assign out_r=result[0]; assign out_g=result[1]; assign out_b=result[2];
-    end else begin:plain
-        wire [16:0] mod_r={1'b0,product_r[15:0]}+17'd128;
-        wire [16:0] mod_g={1'b0,product_g[15:0]}+17'd128;
-        wire [16:0] mod_b={1'b0,product_b[15:0]}+17'd128;
-        wire [16:0] rounded_r=mod_r+(mod_r>>8);
-        wire [16:0] rounded_g=mod_g+(mod_g>>8);
-        wire [16:0] rounded_b=mod_b+(mod_b>>8);
-        assign out_r=rounded_r[15:8]; assign out_g=rounded_g[15:8]; assign out_b=rounded_b[15:8];
+    // texture*factor + added color*amount, rounded once and saturated.
+    wire [7:0] amount=response_factor[31:24];
+    wire [15:0] product [0:2];
+    assign product[0]=product_r[15:0]; assign product[1]=product_g[15:0]; assign product[2]=product_b[15:0];
+    wire [7:0] shaded_channel [0:2];
+    generate for(genvar c=0;c<3;c=c+1) begin:added
+        wire [35:0] extra;
+        nano_mult18 add_c(.clk(clk),.ce(1'b1),.reset(reset),
+            .a(shade_launch?{10'b0,added_color[8*c +:8]}:18'b0),.b(shade_launch?{10'b0,amount}:18'b0),.product(extra));
+        reg [16:0] sum;
+        always @(posedge clk) sum<={1'b0,product[c]}+{1'b0,extra[15:0]}+17'd128;
+        wire [17:0] rounded={1'b0,sum}+{10'd0,sum[16:8]};
+        assign shaded_channel[c]=(|rounded[17:16])?8'hff:rounded[15:8];
     end endgenerate
+    wire [7:0] out_r=shaded_channel[0],out_g=shaded_channel[1],out_b=shaded_channel[2];
     wire [15:0] shaded={out_r[7:3],out_g[7:2],out_b[7:3]};
     wire result_write=shade_valid[SHADE-1]&&!fault&&!reset;
     wire [35:0] metadata_data;
@@ -144,7 +138,7 @@ module nano_fragment_pipeline #(parameter COORD_BITS = 32, parameter PLANE_BITS 
         .wdata({2'b0,in_depth,in_address}),.rclk(clk),.rce(1'b1),.re(launch_head),
         .raddr({3'b0,next_head}),.reset_output(reset),.rdata(metadata_data));
     nano_sdp32 context_factor(.wclk(clk),.wce(1'b1),.we(accept),.waddr({3'b0,tail}),
-        .wdata(32'(in_factor)),.rclk(clk),.rce(1'b1),.re(factor_read),
+        .wdata(in_factor),.rclk(clk),.rce(1'b1),.re(factor_read),
         .raddr({3'b0,factor_address}),.reset_output(reset),.rdata(factor_data));
     nano_sdp16 context5(.wclk(clk),.wce(1'b1),.we(result_write),.waddr({4'b0,shade_slot[SHADE-1]}),.wdata(shaded),
         .rclk(clk),.rce(1'b1),.re(launch_head),.raddr({4'b0,next_head}),.reset_output(reset),.rdata(data5));
@@ -165,7 +159,7 @@ module nano_fragment_pipeline #(parameter COORD_BITS = 32, parameter PLANE_BITS 
                 if(texture_response&&keyed&&response_slot==slot_index)begin
                     ready[slot_index]<=1;rejected[slot_index]<=1;
                 end
-                if(depth_reject&&depth_slot==slot_index)begin
+                if(reject_late&&reject_slot==slot_index)begin
                     ready[slot_index]<=1;rejected[slot_index]<=1;
                 end
             end
@@ -229,11 +223,11 @@ module nano_fragment_pipeline #(parameter COORD_BITS = 32, parameter PLANE_BITS 
                 if(!coordinate_valid||texture_accept)begin
                     coordinate_valid<=1;coordinate_slot<=coordinate_read_slot;
                     coordinate_x<=coordinate_read_x;coordinate_y<=coordinate_read_y;
-                    coordinate_factor<=factor_data[FACTOR_BITS-1:0];
+                    coordinate_factor<=factor_data;
                 end else begin
                     coordinate_skid_valid<=1;coordinate_skid_slot<=coordinate_read_slot;
                     coordinate_skid_x<=coordinate_read_x;coordinate_skid_y<=coordinate_read_y;
-                    coordinate_skid_factor<=factor_data[FACTOR_BITS-1:0];
+                    coordinate_skid_factor<=factor_data;
                 end
             end
             if(uv_coordinate)begin
@@ -245,10 +239,7 @@ module nano_fragment_pipeline #(parameter COORD_BITS = 32, parameter PLANE_BITS 
                 coordinate_read_x<=depth_x;coordinate_read_y<=depth_y;
             end
             if(depth_consumed)depth_valid<=0;
-            if(depth_reject)begin
-                if(ready[depth_slot])fault<=1;
-
-            end
+            if(reject_late&&ready[reject_slot])fault<=1;
             if(accept)begin
                 depth_valid<=1;depth_sprite<=in_sprite;depth_slot<=tail;depth_value<=in_depth;
                 depth_u<=in_u;depth_v<=in_v;depth_q<=in_q;depth_x<=in_source_x;depth_y<=in_source_y;

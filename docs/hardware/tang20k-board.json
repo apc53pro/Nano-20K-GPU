@@ -11,22 +11,22 @@
   "source_sha256": {
     "rtl/uv_mult.v": "6b30e0fa2cbb16b10deeb0b0e005fcbb3b04a0f15f6b8b5307a155f02c3243c0",
     "rtl/uv_pipeline.v": "94efd7e5198d5ff24398d6cbd6e8ff031da96b71214dde32758569b37a4479c9",
-    "rtl/gpu/nano_fragment_pipeline.sv": "833d7921352004c69d9edd76ca40987814bf9f04df0a77b5e607e86cb6f689e3",
-    "rtl/gpu/nano_gpu_core.sv": "3b4939366686e3667cdd8b200c356c77defa4114627d8f59d0f34635be32fad8",
+    "rtl/gpu/nano_fragment_pipeline.sv": "c77542fe3901e095497ab9b6ea8319a0891ee96c6bf119536b5c1a76e7cc7c06",
+    "rtl/gpu/nano_gpu_core.sv": "83af0493283c45321e332b2244ab7ab97d1fc3b1a84afa7b1fe8db8d545736ec",
     "rtl/gpu/nano_host_link.sv": "8a668c82708f35889964f548ed21d417fd157466c0e19e3151e8007b9352de6e",
-    "rtl/gpu/nano_record_setup.sv": "2f53c959763bba296518ba08834cc226575ba8d8b11eb7ed0e1286763f5c582a",
+    "rtl/gpu/nano_record_setup.sv": "e32ed1118176340c559f3540afc55c858dbb43ba8776d81a7186834a593d74fb",
     "rtl/gpu/nano_scanout.sv": "ba8f6e7857f9d1d634cc7a1549ba0ceb74f69b25060c1ac799a27f600562ccb0",
     "rtl/gpu/nano_sdp16.sv": "2e7b56e811c74e19f8467ddbb0ccc7b0b785169287baed617f89181ad3b22fd4",
     "rtl/gpu/nano_sdp32.sv": "eaffbf55730bffdc9f7e2796ab3d65389c97233d7f4a265800ceb203fa0b5769",
     "rtl/gpu/nano_sdp36.sv": "3c93271a20fe7250037ff5a48842fae201de910027f36b1614ba57f746a72bc5",
     "rtl/gpu/nano_sdp8.sv": "5662dd1989ea86fec591284f5111b5da60f310493036b3c44c74800cb14e4bc9",
     "rtl/gpu/nano_sdram_service.sv": "7ef96139a08667e8c8190cb16328d6edd8047d017e3f401cf8eca21004be3c39",
-    "rtl/gpu/nano_texture_cache.sv": "bd5acfb45eef0f7e172b6ae2f02953f8b27c47f254acd2ee19a2bb47f8f37e83",
-    "rtl/gpu/nano_tile_renderer.sv": "c9f9f5a86cb8157914e00d4cbfc1265805aa37ee44467da69e1399703565afe5",
+    "rtl/gpu/nano_texture_cache.sv": "b3943934a8bfd61b1e484bbcf9cfc883a0687029da2f525fa8eddc9b89fdc648",
+    "rtl/gpu/nano_tile_renderer.sv": "393779dc489cc26f469528a030adba519c75049674f794fc68295c21dda4232b",
     "rtl/gpu/nano_tmds.sv": "bb3386174270cb28e696a20e722495ba48e6eff231591aaa69793f664ede038e",
-    "rtl/board/tang20k_top.sv": "d0a3d32734c6b55fdc952aeabc73462c62baf9861445f8af981b8d6778fbb74f",
+    "rtl/board/tang20k_top.sv": "175d2a0b25f6c53c6d41c4dda06a3c007e4f41261885e2b157ddeb19000f7b6d",
     "rtl/board/tang20k.cst": "e7823b811c12a5b7084bc6e6ffae1a2bcd8bf345766c144d0c97947164818722",
-    "scripts/build-tang20k.py": "1c52f8b26a51e3d43f062179b5cb4a7e8d2ca83380d09901a7c58f07c5b2589d",
+    "scripts/build-tang20k.py": "9978a906c7f0edd8d2d2ac50e0a90a2d050b32248569875b034d63a0814d07e9",
     "scripts/rtl-generate-rom.py": "e8bbfb54cc2a5770eba6fb9ceca6b85b9b6bfff52ea00c526647291afdefdac7",
     "rtl/generated/reciprocal_seed_0.hex": "52f40c1d437b38e31f1799edbd6e4da061fed245d88e4a55d4c83af38ff06966",
     "rtl/generated/reciprocal_seed_1.hex": "3f1c63ecc2bb800474155b0c7732349f3efec9144ead6797db1d237b3b2dbaa3",
@@ -35,8 +35,8 @@
   },
   "place_option": 1,
   "route_option": 2,
-  "profile": "gpu-video-58mhz",
-  "core_mhz": 58.5,
+  "profile": "gpu-video-67mhz",
+  "core_mhz": 67.5,
   "pixel_mhz": 25.2,
   "serial_mhz": 126.0,
   "host_max_mhz": 25.2,
@@ -47,7 +47,7 @@
   "agents_exception": "AGENTS.md addenda 2026-11-07 and 2026-11-13: the SiP SDRAM connection cannot be checked from an encrypted Gowin netlist (see netlist_encrypted); the user keeps the toolchain whose image reaches the faster clock.",
   "sip_pins_verified": false,
   "timing_scope": "Gowin static timing on its own placement; external SDRAM/parallel-bus margins require hardware measurement",
-  "functional_report_sha256": "3a699cff7ed6bf3ff14fac09adb307924d2b4cdf6665e19d7641764174af827c",
+  "functional_report_sha256": "6911b56b249f032f311d4780c0c57e3412abd486253cb2544e79f6a9c31e54bb",
   "gowin_returncode": 0,
   "synthesized": true,
   "placed": true,
@@ -59,49 +59,49 @@
   "fmax": {
     "clk27": {
       "constraint_mhz": 27.0,
-      "achieved_mhz": 406.146
+      "achieved_mhz": 471.439
     },
     "gpu_hclk": {
       "constraint_mhz": 25.2,
-      "achieved_mhz": 29.833
+      "achieved_mhz": 32.448
     },
     "core_clk": {
-      "constraint_mhz": 58.5,
-      "achieved_mhz": 69.057
+      "constraint_mhz": 67.5,
+      "achieved_mhz": 76.237
     },
     "pixel_div/CLKOUT.default_gen_clk": {
       "constraint_mhz": 25.2,
-      "achieved_mhz": 84.488
+      "achieved_mhz": 86.07
     }
   },
   "violations_listed": [
     {
-      "slack_ns": -2.204,
-      "from": "poweron_6_s0/Q",
+      "slack_ns": -2.579,
+      "from": "poweron_7_s0/Q",
       "to": "pixel_reset_pipe_0_s0/PRESET"
     },
     {
-      "slack_ns": -2.204,
-      "from": "poweron_6_s0/Q",
+      "slack_ns": -2.579,
+      "from": "poweron_7_s0/Q",
       "to": "pixel_reset_pipe_1_s0/PRESET"
     },
     {
-      "slack_ns": -0.257,
+      "slack_ns": -0.451,
       "from": "pixel_reset_pipe_1_s0/Q",
       "to": "video/lanes[0].serializer/serializer/RESET"
     },
     {
-      "slack_ns": -0.257,
+      "slack_ns": -0.446,
       "from": "pixel_reset_pipe_1_s0/Q",
       "to": "video/lanes[1].serializer/serializer/RESET"
     },
     {
-      "slack_ns": -0.257,
+      "slack_ns": -0.446,
       "from": "pixel_reset_pipe_1_s0/Q",
       "to": "video/lanes[2].serializer/serializer/RESET"
     },
     {
-      "slack_ns": -0.257,
+      "slack_ns": -0.446,
       "from": "pixel_reset_pipe_1_s0/Q",
       "to": "video/lanes[3].serializer/serializer/RESET"
     }
@@ -113,16 +113,16 @@
   },
   "timing_passed": true,
   "resources": {
-    "Logic": "16482/20736  80%",
-    "Register": "8250/15915  52%",
+    "Logic": "17131/20736  83%",
+    "Register": "8873/15915  56%",
     "I/O Port": "26",
-    "BSRAM": "87%",
-    "DSP": "61%",
+    "BSRAM": "90%",
+    "DSP": "80%",
     "PLL": "2/2(100%)",
     "CLKDIV": "1/8(13%)"
   },
   "inputs_changed": [],
   "bitstream_generated": true,
-  "bitstream_sha256": "dc4286948ede2e843edcdaba2db8445526d4af02a8a968e693afbf35a8ef5d35",
+  "bitstream_sha256": "5fe159b7ff67d7d69859751f3cd5a0a8f055ad56ed720ea3440613252f205dd9",
   "bitstream_bytes": 7264137
 }

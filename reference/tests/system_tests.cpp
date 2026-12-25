@@ -725,7 +725,7 @@ void recovery_tests() {
         host.send(encode_packet(Opcode::GetCaps, 1));
         const auto caps = host.reply(Opcode::GetCaps, 1);
         expect(caps.size() == 92 && caps[30] == 8 && read_u32(caps, 32) == memory_bytes &&
-               read_u32(caps, 44) == maximum_record_bytes, "recovered capabilities lost the system ABI");
+               read_u32(caps, 44) == maximum_record_bytes - 4, "recovered capabilities lost the system ABI");
     });
     run_case("partial packets never execute and abort discards every old fragment", [] {
         SystemModel model; boot(model); RawHost host(model);

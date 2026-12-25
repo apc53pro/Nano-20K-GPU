@@ -50,7 +50,7 @@ module nano_gpu_core #(
         S_PASS_DRAIN=24, S_REF_BUFFER=25,
         S_REF_CMD=28, S_REF_DATA=29, S_REF_DONE=30,
         S_RECORD_CMD=31, S_RECORD_DATA=32, S_RECORD_DONE=33,
-        S_DRAW_START=34, S_DRAW_WAIT=35,
+        S_DRAW_START=34,
         S_STORE_CMD=36,
         S_REPLY=44, S_REPLY_RAM_REQ=45, S_REPLY_RAM_WAIT=46,
         S_READ_CMD=47, S_READ_DATA=48, S_READ_BYTES=49, S_READ_DONE=50,
@@ -560,8 +560,8 @@ module nano_gpu_core #(
         capabilities[288 +:32]=256; capabilities[320 +:32]=2;
         capabilities[352 +:32]=1024; capabilities[384 +:32]=2048;
         capabilities[416 +:32]=640; capabilities[448 +:32]=480;
-        // Feature bit 8: kind-4 vertex triangles (GPU triangle setup).
-        capabilities[480 +:32]=32'h1ff;
+        // Feature bit 9: records may carry an effects word (blending, added color).
+        capabilities[480 +:32]=32'h3ff;
     end
 
     wire [22:0] current_row_pixel = global_pixel(tile_origin_x,tile_origin_y+{4'd0,row});
@@ -1367,17 +1367,9 @@ module nano_gpu_core #(
                     else if(setup_draw) pstate<=S_DRAW_START;
                     else finish_reference();
                 end
-`ifdef GPU_PREFETCH
                 // The renderer keeps its own copy of the draw, so the next
                 // triangle or reference is prepared while it works.
                 S_DRAW_START: if(tile_cmd_ready) begin
-                    if(setup_more) begin setup_next<=1; pstate<=S_SETUP; end
-                    else finish_reference();
-                end
-`else
-                S_DRAW_START: if(tile_cmd_ready) pstate<=S_DRAW_WAIT;
-`endif
-                S_DRAW_WAIT: if(tile_done || !tile_busy) begin
                     if(setup_more) begin setup_next<=1; pstate<=S_SETUP; end
                     else finish_reference();
                 end
@@ -1472,13 +1464,9 @@ module nano_gpu_core #(
         .edge_a(draw_edge_a),.edge_b(draw_edge_b),.edge_we(draw_edge_we),.edge_index(draw_edge_index),.edge_value(draw_edge_value),
         .plane_we(draw_plane_we),.plane_index(draw_plane_index),.plane_slot(draw_plane_slot),.plane_value(draw_plane_value));
     // Sizes above 2^10 decode to zero, which the texture unit rejects.
-`ifdef GPU_PREFETCH
     reg [47:0] texture_held;
     always @(posedge clk) if(tile_cmd_valid&&tile_cmd_ready)
         texture_held<={draw_repeat_u,draw_repeat_v,draw_pitch_given,draw_pitch,draw_texture_height,draw_texture_width,draw_texture_base};
-`else
-    wire [47:0] texture_held={draw_repeat_u,draw_repeat_v,draw_pitch_given,draw_pitch,draw_texture_height,draw_texture_width,draw_texture_base};
-`endif
     assign tex_cfg_base={texture_held[20:0],2'b0};
     assign tex_cfg_width=11'd1<<texture_held[24:21];
     assign tex_cfg_height=11'd1<<texture_held[28:25];

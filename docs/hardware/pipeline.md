@@ -77,7 +77,7 @@ Write requests fill it through one word port before publication. Read responses
 remain owned while the consumer drains synchronous word reads. The system
 execution paths do not use the host-only whole-array request/response adapters.
 A shared two-bank reader stores fetched records and readback data. Established
-controller-slot words also populate at most 100 bytes of decoded-field
+controller-slot words also populate at most 104 bytes of decoded-field
 registers, removing the former separate decode-read pass. One-record lookahead
 reuses this reader while the tile owns its current captured primitive.
 
@@ -198,7 +198,7 @@ flowchart TB
     ENTRY["Fetch next tile-table entry: 8 bytes<br/>300 tiles, 32x32 each"]
     LOAD["Initialize all 32 tile rows<br/>Color/depth independently CLEAR or LOAD<br/>LOAD streams into 3 native staging banks<br/>CLEAR uses constants while prior tile exports"]
     ANY{"Ordered references remain?"}
-    REF["Fetch reference: 4 bytes; draw record: 12 to 100 bytes<br/>Shared reader: 2 native BSRAM banks<br/>Established slot words directly capture fields"]
+    REF["Fetch reference: 4 bytes; draw record: 12 to 104 bytes<br/>Shared reader: 2 native BSRAM banks<br/>Established slot words directly capture fields"]
     DRAW["Render primitive into resident tile<br/>Wait for fragment pipeline to drain"]
     MODE{"Both attachments CLEAR?"}
     STAGE["Exchange bank-set roles on one control edge<br/>Native-port mux; no pixel copy<br/>Wait until previous export releases its banks"]

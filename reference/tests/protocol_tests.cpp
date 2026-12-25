@@ -374,6 +374,49 @@ void record_tests() {
         std::swap(strip.points[1], strip.points[2]);
         expect(decode_record(encode_strip(strip, state)).primitives.empty(), "reversed strip not culled");
     });
+    run_case("the effects word carries blending and the added color", [=] {
+        auto state = overlay_state({1, 2, 3}); state.blend = Blend::Opacity; state.opacity = 5;
+        const Rect rectangle{{1, 2, 3, 4}, state, 0};
+        const auto bytes = encode_record(rectangle);
+        expect(words(bytes) == Words{0x01030201u, 0x00204010u, 0x80400030u, 0x25000000u}, "blended rectangle words changed");
+        const auto decoded = decode_record(bytes);
+        expect(encode_record(decoded.primitives.at(0)) == bytes, "blended rectangle roundtrip failed");
+        for (const std::uint32_t bad : {1u << 31, 17u << 24, 31u << 24}) {
+            auto list = words(bytes); list.at(3) = bad;
+            expect_throws([&] { decode_record(packed_words(list)); }, "invalid effects word accepted");
+        }
+        auto shorter = words(bytes); shorter.pop_back();
+        expect_throws([&] { decode_record(packed_words(shorter)); }, "missing effects word accepted");
+        // Depth-only draws and plain replacement send no effects word.
+        auto hidden = rectangle; hidden.state.color_write = false;
+        expect(record_bytes(hidden) == 12, "effects word on a draw without color");
+        state.opacity = 17;
+        expect_throws([&] { encode_record(Rect{{1, 2, 3, 4}, state, 0}); }, "opacity above 16 accepted");
+        // The added color belongs to textured triangles with corner colors.
+        auto fogged = triangle(ShadeMode::TextureGouraudModulate, pattern());
+        const auto plain = encode_record(fogged, TextureDescriptor{heap_base, 4, 4, 12});
+        fogged.state.added_color = {0x11, 0x22, 0x33}; fogged.state.blend = Blend::Additive;
+        fogged.source.added = {10, 20, 30};
+        fogged = *derive_triangle(fogged.source, fogged.state);
+        const auto packed = encode_record(fogged, TextureDescriptor{heap_base, 4, 4, 12});
+        expect(packed.size() == plain.size() + 4, "added color size changed");
+        const auto list = words(packed);
+        const std::size_t effect = 6;
+        expect(list.at(effect) == 0x50332211u, "added color word changed");
+        const auto restored = decode_record(packed);
+        const auto& back = std::get<Triangle>(restored.primitives.at(0));
+        expect(back.source.added == fogged.source.added && back.added.step_x == fogged.added.step_x &&
+               encode_record(restored.primitives[0], restored.texture) == packed, "added color roundtrip failed");
+        fogged.added.seed += 1;
+        expect_throws([&] { encode_record(fogged, TextureDescriptor{heap_base, 4, 4, 12}); }, "changed amount plane accepted");
+        // Longest record: a textured strip with every optional part.
+        TriangleStrip strip;
+        strip.points = {Point{0, 0}, Point{256, 0}, Point{0, 256}, Point{256, 256}};
+        strip.q.seed = std::int64_t{1} << 36;
+        auto full = fogged.state; full.scissor = {1, 1, 9, 9}; full.depth_test = true;
+        expect(encode_strip(strip, full, TextureDescriptor{heap_base, 4, 4, 12}).size() == maximum_record_bytes,
+               "longest record is not the maximum");
+    });
     run_case("plane words round to 28-bit mantissas with a shift", [] {
         expect(scaled_value(0) == 0 && scaled_value(7) == 0 && scaled_value(8) == 16 && scaled_value(-8) == -16 &&
                scaled_value(-7) == 0, "small plane values round differently");
@@ -392,7 +435,7 @@ void record_tests() {
             rejected(rect, 0, 1u << bit, "rectangle with a foreign header bit accepted");
         rejected(rect, 1, 1u << 15, "depth test without a depth word accepted");
         rejected(rect, 2, 3u << 14, "unknown depth function accepted");
-        rejected(rect, 2, 1u << 31, "reserved second-point bit accepted");
+        rejected(rect, 2, 1u << 31, "effects flag without its word accepted");
         TriangleSource source; source.points = {Point{0, 0}, Point{256, 0}, Point{0, 256}};
         auto state = overlay_state(); state.scissor = {1, 1, 5, 5};
         const auto corner = words(encode_triangle(source, state));

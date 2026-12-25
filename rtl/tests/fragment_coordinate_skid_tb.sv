@@ -9,7 +9,7 @@ module nano_fragment_coordinate_skid_case #(parameter COORD_BITS=32)(output reg 
  reg [1:0] depth_func=0;
  reg [15:0] key_color=0;
  reg [9:0] in_address=0;
- reg [23:0] in_depth=0,in_factor=0;
+ reg [23:0] in_depth=0;reg [31:0] in_factor=0;
  reg signed [63:0] in_u=0,in_v=0,in_q=64'd536870912;
  reg signed [31:0] in_source_x=0,in_source_y=0;
  wire [23:0] stored_depth=0;

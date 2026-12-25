@@ -17,13 +17,16 @@ The examples implement generic packet/driver logic; their transport callbacks
 must be connected to the eventual board interface or a simulator adapter.
 
 Version **0.4** (2026-12-24) uses packet minor version 4 and replaces every
-draw record with one [compact format](#6-draw-records) of 12 to 100 bytes. A
+draw record with one [compact format](#6-draw-records) of 12 to 104 bytes. A
 tile-list entry now carries the record's length beside its address, and an
 upload can be marked to run while a pass draws
 ([section 4](#4-memory-passes-and-buffer-ownership)). No 0.3 record or packet
 is decoded: a 0.3 host faults with transport code 8, and a 0.4 host reports an
 invalid capability readback on a 0.3 image. `WRITE_HEAP` keeps the lossless
-encoding introduced in 0.2.
+encoding introduced in 0.2. Later that day records gained an optional
+[effects word](#blending-and-added-color) for blending and added color
+(capability feature bit 9). Records without it mean what they did before, so
+the version stays 0.4 and existing 0.4 host software needs no change.
 
 **Hardware compatibility policy:** old host software or packet formats must
 never require additional GPU hardware resources. Interface changes may break
@@ -131,15 +134,15 @@ the GPU core clock is a separate domain connected through native asynchronous
 FIFOs. Simulation selects approximately 25.2 MHz host clock and 100.8 MHz core
 clock. These are nominal profiles, not achieved board timings or a requirement
 that every physical host clock have a fixed phase relative to the core.
-The board sources build **58.5 MHz core/SDRAM**, **25.2 MHz pixels** and
+The board sources build **67.5 MHz core/SDRAM**, **25.2 MHz pixels** and
 **126 MHz DDR serialization**, all from the onboard 27 MHz oscillator: a
 video PLL with a CLKDIV5 makes the pixel and serial clocks, and a separate
 core PLL makes the core clock, so core and pixel clocks are unrelated. Images
-before 2026-12-04 ran the core at 50.4 MHz. Each physical pixel clock edge
+before 2026-12-24 ran the core at 58.5 MHz, and before 2026-12-04 at 50.4 MHz. Each physical pixel clock edge
 produces one synchronized scanout event in the core (through a Gray-coded
 pixel count), and the core's rendered RGB565 drives HDMI at 640×480/60
 through a four-slot handoff that delays the picture by two pixels. The
-capability bank reports **58,500,000 core Hz**,
+capability bank reports **67,500,000 core Hz**,
 host-divider metadata 0 (independent host clock) and pixel divider 2. Default
 logical-core simulation retains 100,800,000 / 4 / 4. Drivers read capabilities
 rather than assuming one profile. The image contains one fixed compile-time
@@ -181,7 +184,7 @@ The image is built with Gowin EDA. The reasons and
 the gates that could not be applied are recorded in `AGENTS.md`. Its
 [complete-board report](../docs/hardware/tang20k-board.json) verifies every
 package pin and meets the core/pixel/host clocks, with Gowin Fmax estimates of
-58.749 / 75.240 / 33.759 MHz against 58.5 / 25.2 / 25.2 MHz. The host figure
+76.237 / 86.070 / 32.448 MHz against 67.5 / 25.2 / 25.2 MHz. The host figure
 covers the bus pads: `scripts/build-tang20k.py` budgets 4 ns of board and PIO
 delay on each half-cycle pad path (committed 2026-12-10; earlier images used
 the same constraints from an uncommitted working copy). It is a tool estimate
@@ -981,10 +984,13 @@ V1.9.11.03 route reached 58.533 MHz. `make tang20k` therefore selects
 V1.9.8.11 at 1/2 again; its provenance stays unverified and the encrypted
 netlist still prevents the SiP connection check.
 The compact-record RTL (2026-12-24) routes at V1.9.8.11, 1/2 with a
-69.057 MHz estimate for the 58.5 MHz core.
+69.057 MHz estimate for the 58.5 MHz core. With setup of the next draw,
+blending and added color (2026-12-24) the core runs at 67.5 MHz and the same
+version and options reach an estimated 76.237 MHz; V1.9.11.03 reached
+71.736 MHz at best.
 The architecture guide's section 12 links the source hashes, checked image
 metadata and all remaining reset-release violations. The design runs at
-58.5 MHz core/SDRAM, 25.2 MHz pixels and 126 MHz serialization.
+67.5 MHz core/SDRAM, 25.2 MHz pixels and 126 MHz serialization.
 
 **Board flash, 2026-12-02:** the current local build (SHA-256
 `189e0149…f5242c`, V1.9.8.11 at 1/2) was written to the SPI flash with the
@@ -1007,13 +1013,17 @@ V1.9.8.11 at 1/2) replaced it (verified; status `0x6020`, user code
 Hz in capability offset 24.
 
 The repository programming image is **7,264,137 bytes**, SHA-256
-`dc4286948ede2e843edcdaba2db8445526d4af02a8a968e693afbf35a8ef5d35`: compact
-records and uploads during a pass (protocol 0.4, 2026-12-24), built with
-V1.9.8.11 at 1/2. **The board runs it** since 2026-12-24 (written with `make
+`5fe159b7ff67d7d69859751f3cd5a0a8f055ad56ed720ea3440613252f205dd9`: a
+67.5 MHz core, setup of the next draw while one draws, blending and added
+color (protocol 0.4, 2026-12-24), built with V1.9.8.11 at 1/2. **It has not
+run on a board yet.** It accepts the 0.4 firmware and programs unchanged.
+
+The image before it (`dc428694…ef5d35`, commit `83d9a37`) brought compact
+records and uploads during a pass at 58.5 MHz, built the same way. **The board
+runs it** since 2026-12-24 (written with `make
 tang20k-flash`, verified; status `0x6020`, user code `0x7738`), and
-the user reported that it works 100% with the 0.4 firmware and programs. The previous repository image (`9d7f2714…167c47`,
-protocol 0.3, from commit `b1ca259`) is the fallback, together with its 0.3
-firmware. The
+the user reported that it works 100% with the 0.4 firmware and programs, so it is the fallback. The image before that (`9d7f2714…167c47`,
+protocol 0.3, from commit `b1ca259`) needs its 0.3 firmware. The
 one before it (`39fc7dd6…1730`, 50.4 MHz, protocol 0.2) added row exit and
 overlapped PRESENT, with no packet or capability change. Firmware that sends
 `PRESENT` and then uploads before reading the reply overlaps them with the
@@ -1346,7 +1356,7 @@ A **record reference** is one word:
 | --- | --- |
 | 22:0 | Record byte address in the heap, 4-byte aligned |
 | 23 | Zero |
-| 28:24 | Record length in words, 3 to 25 |
+| 28:24 | Record length in words, 3 to 26 |
 | 31:29 | Zero |
 
 A reference with a zero length, a set reserved bit, or a range that is
@@ -1476,9 +1486,9 @@ There is no second host-domain copy of all 64 bytes.
 | 4 | u32 | SDRAM bytes: `0x800000`. |
 | 8 | u32 | Heap base: `0x258000`. |
 | 12 | u32 | Maximum request payload: 1024. |
-| 16 | u32 | Maximum record size in bytes: 100. |
+| 16 | u32 | Maximum record size in bytes without an effects word: 100. The effects word (feature bit 9) adds 4. |
 | 20 | u32 | Maximum pass references: 1,048,576. |
-| 24 | u32 | Configured core Hz: board 58,500,000 (50,400,000 before 2026-12-04); default simulation 100,800,000. Not measured Fmax. |
+| 24 | u32 | Configured core Hz: board 67,500,000 (58,500,000 before 2026-12-24, 50,400,000 before 2026-12-04); default simulation 100,800,000. Not measured Fmax. |
 | 28 | u32 | Host-divider metadata: board 0 (independent), default simulation 4; host supplies its clock. |
 | 32 | u32 | Logical scanout pixel divider: board 2 (one synchronized physical pixel event per two core clocks), default simulation 4. |
 | 36 | u32 | RX FIFO bytes: 256. |
@@ -1487,7 +1497,7 @@ There is no second host-domain copy of all 64 bytes.
 | 48 | u32 | Display FIFO pixels: 2048. |
 | 52 | u32 | Width: 640. |
 | 56 | u32 | Height: 480. |
-| 60 | u32 | Current feature mask `0x000001FF`. The protocol version, not this mask, identifies the record format. Do not infer future features from reserved bits. |
+| 60 | u32 | Current feature mask `0x000003FF`. Bit 9: records may carry an effects word (blending, added color); check it before sending one, because an image without it rejects the record with code 6. The protocol version identifies the rest of the record format. Do not infer future features from reserved bits. |
 
 ### Fault codes and recovery
 
@@ -1541,7 +1551,7 @@ establish a fresh transport session and discard stale bytes/completions.
 
 ## 6. Draw records
 
-A record is 3 to 25 little-endian u32 words. It holds a primitive's points,
+A record is 3 to 26 little-endian u32 words. It holds a primitive's points,
 its drawing state and only the values the GPU cannot derive. Records are
 four-byte aligned heap ranges; the [tile reference](#pass-descriptor-32-bytes-address-aligned-to-four-bytes)
 gives the length.
@@ -1565,13 +1575,17 @@ says so:
    - first point: 14 color write, 15 depth test, 30 depth write, 31 color-key
      enable;
    - second point: 15:14 depth function (0 LESS, 1 LEQUAL, 2 ALWAYS), 30 cull,
-     31 zero.
-6. **[Depth]**: a textured triangle has one plane (below) whose value is
+     31 effects word.
+6. **[Effects]**: 23:0 added color as RGB888; 28:24 opacity 0 to 16; 30:29
+   blend mode (0 replace, 1 opacity, 2 additive, 3 darken); 31 zero.
+   [Below](#blending-and-added-color).
+7. **[Depth]**: a textured triangle has one plane (below) whose value is
    unsigned D24.8; other triangles have one unsigned D24.8 depth per corner
    (`D24 * 256`); 2D kinds have one D24.8 constant, of which bits 31:8 count.
    Depth test or depth write without depth words is malformed.
-7. **[Corner colors]**: one RGB888 word per corner, triangles only.
-8. **Texture planes `q`, `U`, `V`**, textured triangles only.
+8. **[Corner colors]**: one RGB888 word per corner, triangles only. Bits
+   31:24 are the corner's amount of added color.
+9. **Texture planes `q`, `U`, `V`**, textured triangles only.
 
 | Kind | Points | Smallest record |
 | --- | --- | ---: |
@@ -1583,7 +1597,7 @@ says so:
 
 A malformed record faults the pass with code 6 and draws nothing: a wrong
 length, a reserved bit set, depth function 3, a second triangle or corner
-colors on a 2D kind, a textured rectangle or line, an untextured sprite, or a
+colors on a 2D kind, an opacity above 16, a textured rectangle or line, an untextured sprite, or a
 key/pitch word without a texture.
 
 **Clipping.** Points are unsigned, so the host clips anything left of or above
@@ -1615,6 +1629,49 @@ nearest sampling (floor, then clamp or repeat per axis). The pitch is at least
 faults with code 6. A sprite whose source runs past its texture is clamped or
 repeated there. A triangle that writes no color and has no key needs no
 texture sampling. `WRITE_HEAP` decodes records like any other data.
+
+### Blending and added color
+
+The effects word follows the points when bit 31 of the second point is set.
+It costs 4 bytes, so leave it out of solid draws.
+
+**Blending** mixes the draw's finished RGB565 color `new` with the pixel `old`
+already in the tile, per channel:
+
+```text
+result = min(channel maximum, (new*A + old*B + 128) >> 8)
+
+opacity    A = 16*opacity    B = 256 - 16*opacity
+additive   A = 16*opacity    B = 256
+darken     A = 0             B = new expanded to 8 bits, plus its top bit
+```
+
+The three modes work for every primitive kind, with or without a texture,
+depth test, depth write or color key. Opacity 16 is full strength; replace and
+darken ignore it, but it must not exceed 16. Draw solid things first, then the
+blended ones from back to front with depth write off. Blending reads the tile's
+own pixels, so a pass that blends over an earlier pass's picture must load
+color. Blended rectangles draw one pixel per clock instead of two.
+
+**Added color** applies to textured triangles with corner colors; other draws
+ignore it. The top byte of each corner color is an amount from 0 to 255 that
+varies linearly across the triangle:
+
+```text
+color = min(255, round((texture*corner + added*amount) / 255))
+```
+
+It is computed before blending. For distance fog, multiply each corner color by
+`1 - fog`, put `255*fog` in its top byte and the fog color in the effects word.
+Untextured triangles need no added color: put the final color in the corners.
+
+```c
+/* The effects word: opacity 0..16, mode 0 replace, 1 opacity, 2 additive, 3 darken. */
+uint32_t effects = added_rgb | (uint32_t)opacity << 24 | (uint32_t)mode << 29;
+point[1] |= UINT32_C(1) << 31;   /* second point: an effects word follows the points */
+```
+
+The MPC-2350 firmware and draw SDK do not send effects words yet.
 
 ### Planes and texture coordinates
 

@@ -26,10 +26,9 @@ module tang20k_top (
         .FBDSEL(6'b0),.IDSEL(6'b0),.ODSEL(6'b0),.PSDA(4'b0),
         .DUTYDA(4'b0),.FDLY(4'b0),.CLKOUT(fast_clk),.CLKOUTD(serial_clk),
         .CLKOUTP(),.CLKOUTD3(),.LOCK(video_locked));
-    // Core PLL: 27/6*13=58.5MHz, VCO936MHz. No divider of the video PLL lies
-    // between 50.4 and 63 MHz, so the core clock is unrelated to the pixel
-    // clock; every core/pixel signal crosses through the synchronizers below.
-    rPLL #(.FCLKIN("27"),.IDIV_SEL(5),.FBDIV_SEL(12),.ODIV_SEL(16),
+    // Core PLL: 27/2*5=67.5MHz, VCO1080MHz. The core clock is unrelated to
+    // the pixel clock; every core/pixel signal crosses through the synchronizers below.
+    rPLL #(.FCLKIN("27"),.IDIV_SEL(1),.FBDIV_SEL(4),.ODIV_SEL(16),
         .DYN_SDIV_SEL(2),.DEVICE("GW2AR-18C")) core_pll (
         .CLKIN(clk27),.CLKFB(1'b0),.RESET(pll_reset),.RESET_P(1'b0),
         .FBDSEL(6'b0),.IDSEL(6'b0),.ODSEL(6'b0),.PSDA(4'b0),
@@ -55,7 +54,7 @@ module tang20k_top (
     // One event per physical pixel. Pixel edges are counted in a 2-bit Gray
     // code (00,01,11,10), so the core always samples a value that changes
     // one bit at a time. The core sees each edge one to two core cycles
-    // after it (2.32 core cycles per pixel at 58.5 MHz, at any phase) and
+    // after it (2.68 core cycles per pixel at 67.5 MHz, at any phase) and
     // advances scanout once per change. Pixels return through four slots.
     reg [1:0] pixel_gray=0;
     always @(posedge pixel_clk or posedge pixel_reset_pipe[1])
@@ -114,9 +113,9 @@ module tang20k_top (
     always @(negedge core_clk) dq_captured<=IO_sdram_dq;
     wire [15:0] rgb;
     wire hs,vs,de,pixel_ce;
-    // 205.1 us power-up, refresh every 15.52 us; sweep-chosen (docs/hardware/compact-records.md).
-    nano_gpu_core #(.POWERUP_CYCLES(12000),.REFRESH_INTERVAL(908),
-        .CORE_HZ(58500000),.PIXEL_DIVIDER(2),.HOST_DIVIDER_METADATA(0),.EXTERNAL_PIXEL_TICK(1)) core (
+    // 201.5 us power-up, refresh every 15.50 us (at least 200 and at most 15.6 us).
+    nano_gpu_core #(.POWERUP_CYCLES(13600),.REFRESH_INTERVAL(1046),
+        .CORE_HZ(67500000),.PIXEL_DIVIDER(2),.HOST_DIVIDER_METADATA(0),.EXTERNAL_PIXEL_TICK(1)) core (
         .clk(core_clk),.reset(reset),.host_clk(gpu_hclk),.abort_request(gpu_abort),
         .pixel_advance(pixel_advance),
         .host_wr_valid(!gpu_wr_n && gpu_ale_n),.host_wr_data(gpu_d),
@@ -133,7 +132,7 @@ module tang20k_top (
     // Pixel handoff. Scanout's outputs change on the core edge that ends the
     // advance cycle, so video_pixel_ce marks a cycle in which they hold the
     // pixel for the edge whose count pixel_previous now has. Store it in that
-    // count's slot, at most five core cycles (85.5 ns) after the edge: two to
+    // count's slot, at most five core cycles (74.1 ns) after the edge: two to
     // see it, three to produce it. Edge N takes the slot written for edge
     // N-3, 119 ns earlier (Gray count two steps after edge N-1's, i.e. its
     // complement); that slot is rewritten only after edge N+1. Colour and

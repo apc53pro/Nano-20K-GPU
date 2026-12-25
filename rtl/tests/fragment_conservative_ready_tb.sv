@@ -5,7 +5,7 @@
 module nano_fragment_conservative_ready_case #(parameter COORD_BITS=32)(output reg done=0);
  reg clk=0,reset=1,color_write=1,depth_test=1,depth_write=1,key_enable=0,in_valid=0,in_sprite=0;
  reg[1:0]depth_func=0;reg[15:0]key_color=16'h0423;
- reg[9:0]in_address=0;reg[23:0]in_depth=123,in_factor=24'hffffff,stored_depth=500;
+ reg[9:0]in_address=0;reg[23:0]in_depth=123,stored_depth=500;reg[31:0]in_factor=32'h00ffffff;
  reg signed[63:0]in_u=0,in_v=0,in_q=64'd536870912;
  reg signed[31:0]in_source_x=0,in_source_y=0;
  wire in_ready,busy,fault,retired,commit_color_write,commit_depth_write;

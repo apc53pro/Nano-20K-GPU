@@ -96,7 +96,9 @@ module nano_texture_cache (
     wire [10:0] linear_line_tag = linear_address[21:11];
     wire [15:0] tag_data;
     wire [10:0] observed_tag = refill_forward ? miss_tag : tag_data[10:0];
-    wire line_hit = line_valid[linear_slot] && observed_tag == linear_line_tag;
+    // A completed refill serves the lookup that waited for it; its valid bit
+    // follows one clock later, off the completion path.
+    wire line_hit = (refill_forward || line_valid[linear_slot]) && observed_tag == linear_line_tag;
     wire advance = state == RUN && output_advance && (!linear_valid || line_hit);
     wire pipeline_empty = !(|multiply_valid) && !linear_valid && !lookup_valid &&
         !read_pending && !rsp_valid;
@@ -285,6 +287,7 @@ module nano_texture_cache (
                     configured <= 1;
                 end
             end
+            if (refill_forward) line_valid[miss_slot] <= 1;
             if (state == RUN && output_advance) begin
                 if (lookup_valid) begin
                     read_pending <= 1; read_texel_odd <= lookup_address[0];
@@ -334,10 +337,8 @@ module nano_texture_cache (
             if (last_cache_write && !refill_complete) state <= WAIT_DONE;
             if (refill_complete) begin
                 state <= RUN;
-                if (publish_tag) begin
-                    refill_forward <= 1;
-                    line_valid[miss_slot] <= 1;
-                end else linear_valid <= 0;
+                if (publish_tag) refill_forward <= 1;
+                else linear_valid <= 0;
             end
             if (mem_error && state != RUN) begin
                 // The service's error completes/abandons this transaction.

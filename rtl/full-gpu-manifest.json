@@ -35,7 +35,7 @@
     },
     {
       "id": "fragment_depth_shading",
-      "description": "D24 tests, fragment contexts, texture and key handoffs, RGB modulation, ordered retirement and attachment commits.",
+      "description": "D24 tests, fragment contexts, texture and key handoffs, RGB modulation and added color, ordered retirement, blending and attachment commits.",
       "status": "rtl_submodule",
       "model_sources": [
         "reference/src/hw_fragment_pipeline.cpp",
@@ -105,7 +105,7 @@
     },
     {
       "id": "primitive_bin_fetch_prefetch",
-      "description": "Descriptor, tile-table, reference and primitive fetch with registered field capture in the serialized logical core; one-record lookahead is not claimed.",
+      "description": "Descriptor, tile-table, reference and primitive fetch with registered field capture in the logical core; the next draw is fetched and set up while one renders.",
       "status": "rtl_submodule",
       "model_sources": [
         "reference/src/hw_system.cpp",

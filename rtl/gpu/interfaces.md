@@ -58,7 +58,9 @@ starts. Its drawing state is stable from `finished` until the next record, and
 
 `nano_tile_renderer`: `clk,reset`; the setup unit's state, window, edge and
 plane outputs; `cmd_valid,cmd_ready` starts a primitive; `busy,done,fault`
-expose completion. Edge and plane writes are legal only when idle.
+expose completion. It copies the draw on acceptance, so the setup unit can write
+the next draw's edges and planes while it renders; they go to the half of the
+plane memories the current draw does not use.
 
 Native attachment access while idle uses `pix_we,pix_write_pair,pix_addr[9:0],
 pix_color[31:0],pix_depth[23:0]`. A single write takes the low color halfword

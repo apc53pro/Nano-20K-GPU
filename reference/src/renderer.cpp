@@ -62,6 +62,10 @@ void check_state(const RenderState& state) {
     }
     check_address_mode(state.address_u);
     check_address_mode(state.address_v);
+    if (static_cast<unsigned>(state.blend) > static_cast<unsigned>(Blend::Darken) ||
+        state.opacity > opacity_max) {
+        throw std::invalid_argument("unsupported blending state");
+    }
 }
 
 void check_texture(const RenderState& state) {
@@ -145,10 +149,10 @@ bool depth_passes(const RenderState& state, std::uint32_t incoming,
     }
 }
 
-template <typename ReadDepth, typename WriteDepth, typename WriteColor>
+template <typename ReadDepth, typename WriteDepth, typename ReadColor, typename WriteColor>
 void fragment(const Primitive& primitive, int x, int y, Statistics& statistics,
               ReadDepth&& read_depth, WriteDepth&& write_depth,
-              WriteColor&& write_color) {
+              ReadColor&& read_color, WriteColor&& write_color) {
     std::visit([&](const auto& item) {
         using T = std::decay_t<decltype(item)>;
         const auto& state = item.state;
@@ -189,9 +193,11 @@ void fragment(const Primitive& primitive, int x, int y, Statistics& statistics,
                     } else if (state.shade == ShadeMode::TextureGouraudModulate) {
                         const int dx = x - item.bounds.x0;
                         const int dy = y - item.bounds.y0;
-                        result = modulate(result, Color{color_code(item.r.at(dx, dy)),
-                                                        color_code(item.g.at(dx, dy)),
-                                                        color_code(item.b.at(dx, dy))});
+                        const Color factor{color_code(item.r.at(dx, dy)), color_code(item.g.at(dx, dy)),
+                                           color_code(item.b.at(dx, dy))};
+                        result = adds_color(state)
+                            ? modulate_add(result, factor, state.added_color, color_code(item.added.at(dx, dy)))
+                            : modulate(result, factor);
                     }
                 }
             } else if (state.color_write && state.shade == ShadeMode::Gouraud) {
@@ -220,7 +226,9 @@ void fragment(const Primitive& primitive, int x, int y, Statistics& statistics,
         }
         // All inputs and rejection decisions precede either attachment write.
         if (state.color_write) {
-            write_color(pack_rgb565(result));
+            const auto incoming = pack_rgb565(result);
+            write_color(state.blend == Blend::Replace ? incoming
+                : blend_rgb565(read_color(), incoming, state.blend, state.opacity));
             ++statistics.color_writes;
         }
         if (state.depth_write) {
@@ -312,6 +320,27 @@ Color modulate(Color texture, Color color) {
     return {static_cast<std::uint8_t>((texture.r * color.r + 127) / 255),
             static_cast<std::uint8_t>((texture.g * color.g + 127) / 255),
             static_cast<std::uint8_t>((texture.b * color.b + 127) / 255)};
+}
+
+Color modulate_add(Color texture, Color color, Color added, std::uint8_t amount) {
+    const auto channel = [amount](int t, int c, int a) {
+        return static_cast<std::uint8_t>(std::min(255, (t * c + a * amount + 127) / 255));
+    };
+    return {channel(texture.r, color.r, added.r), channel(texture.g, color.g, added.g),
+            channel(texture.b, color.b, added.b)};
+}
+
+std::uint16_t blend_rgb565(std::uint16_t stored, std::uint16_t incoming, Blend blend, unsigned opacity) {
+    if (blend == Blend::Replace) return incoming;
+    const auto wide = expand_rgb565(incoming);
+    const auto channel = [&](unsigned shift, unsigned maximum, unsigned expanded) {
+        const unsigned fresh = (incoming >> shift) & maximum, old = (stored >> shift) & maximum;
+        const unsigned a = blend == Blend::Darken ? 0 : 16 * opacity;
+        const unsigned b = blend == Blend::Opacity ? 256 - a
+            : (blend == Blend::Additive ? 256 : expanded + (expanded >> 7));
+        return std::min(maximum, (fresh * a + old * b + 128) >> 8) << shift;
+    };
+    return static_cast<std::uint16_t>(channel(11, 31, wide.r) | channel(5, 63, wide.g) | channel(0, 31, wide.b));
 }
 
 Image::Image(int width, int height, int pitch_bytes)
@@ -498,6 +527,7 @@ void Renderer::render(const Pass& pass, RenderMode mode) {
                     fragment(primitive, x, y, statistics_,
                              [&] { return depth_[index]; },
                              [&](std::uint32_t value) { depth_[index] = value; },
+                             [&] { return output[index]; },
                              [&](std::uint16_t value) { output[index] = value; });
                 });
             }
@@ -545,6 +575,7 @@ void Renderer::render(const Pass& pass, RenderMode mode) {
                         fragment(primitive, x, y, statistics_,
                                  [&] { return tile_depth[local]; },
                                  [&](std::uint32_t value) { tile_depth[local] = value; },
+                                 [&] { return tile_color[local]; },
                                  [&](std::uint16_t value) { tile_color[local] = value; });
                     });
                 }

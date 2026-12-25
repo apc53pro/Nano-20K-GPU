@@ -1,31 +1,16 @@
 // Compact draw record reader and per-tile triangle setup.
 //
 // docs/hardware/compact-records.md defines the record. The core streams one
-// record's words here; header state becomes live wires for the tile renderer
+// record's words here; header state is offered to the tile renderer on wires
 // and the value words wait in one native RAM. For the current tile this block
 // then works out the clipped window, the winding, three edges evaluated at the
-// window's first pixel and up to seven planes, writing results straight into
-// the idle renderer. A strip of two triangles runs the same program again on
+// window's first pixel and up to eight planes, writing results into the half
+// of the renderer's memories its current draw does not use. A strip of two triangles runs the same program again on
 // `next`, with corners 1..3; both triangles share every plane.
 //
 // One signed 44x16 multiplier, one accumulator and one radix-four divider do
 // all arithmetic. An issue at clock t loads operands at t+1, the product at
 // t+2 and the accumulator at t+3, where its action reads the settled result.
-`ifdef GPU_OPACITY
- `define GPU_BLEND
-`endif
-`ifdef GPU_ADDITIVE
- `define GPU_BLEND
-`endif
-`ifdef GPU_DARKEN
- `define GPU_BLEND
-`endif
-`ifdef GPU_BLEND
- `define GPU_EFFECTS
-`endif
-`ifdef GPU_ADDED
- `define GPU_EFFECTS
-`endif
 module nano_record_setup (
     input wire clk, input wire reset,
     input wire begin_record,              // pulse before the first word
@@ -126,12 +111,8 @@ module nano_record_setup (
                         if((word_data[15]||word_data[30])&&!has_depth) malformed<=1;
                     end else if(second_point) begin
                         depth_func<=word_data[15:14]; cull<=word_data[30];
-`ifdef GPU_EFFECTS
                         effects<=word_data[31];
                         if(&word_data[15:14]) malformed<=1;
-`else
-                        if((&word_data[15:14])||word_data[31]) malformed<=1;
-`endif
                     end else if((|word_data[15:14])||(|word_data[31:30])) malformed<=1;
                     points_left<=points_left-2'd1;
                     if(points_left==0) begin
@@ -141,16 +122,10 @@ module nano_record_setup (
                     end
                 end
                 W_EFFECT: begin
-`ifdef GPU_EFFECTS
                     wanted<=W_VALUE;
                     if(word_data[31]||word_data[28:24]>5'd16) malformed<=1;
- `ifdef GPU_BLEND
                     blend<=word_data[30:29]; opacity<=word_data[28:24];
- `endif
- `ifdef GPU_ADDED
                     added_color<=word_data[23:0]; adds_color<=textured&&corner_colors&&(|word_data[23:0]);
- `endif
-`endif
                 end
                 default: begin
                     value_count<=value_count+5'd1;
@@ -181,13 +156,8 @@ module nano_record_setup (
     reg [1:0] ring;
     reg pass, reject;
     // Planes: 0 z, 1..3 r g b, 4 q, 5 u, 6 v, 7 amount of added color.
-`ifdef GPU_ADDED
-    localparam integer JOB_BITS=4;
-`else
-    localparam integer JOB_BITS=3;
-`endif
-    localparam [JOB_BITS-1:0] JOB_END=JOB_BITS==4?8:7;
-    reg [JOB_BITS-1:0] job;
+    localparam [3:0] JOB_END=8;
+    reg [3:0] job;
     assign more=two&&!pass&&kind==0;
 
     // Current and following corner of the ring.
@@ -258,13 +228,8 @@ module nano_record_setup (
     reg signed [57:0] acc;
     reg [47:0] hold;
     reg [42:0] quotient;
-`ifdef GPU_ADDED
     wire amount_job=job==7;
     wire last_color_job=adds_color?amount_job:job==3;
-`else
-    wire amount_job=1'b0;
-    wire last_color_job=job==3;
-`endif
     wire color_job=(job==1)||(job==2)||(job==3)||amount_job;
     wire [7:0] color_byte=amount_job?value_word[31:24]:job[1]?(job[0]?value_word[23:16]:value_word[15:8]):value_word[7:0];
     reg [43:0] mul_a;
@@ -410,12 +375,12 @@ module nano_record_setup (
     end
     wire settled=!(|act_q1)&&!(|act_q2)&&!(|act_q3);
     // Jobs run in the order of their value words.
-    wire [JOB_BITS-1:0] after_colors=textured?4:JOB_END;
-    wire [JOB_BITS-1:0] after_depth=corner_colors?1:after_colors;
-    wire [JOB_BITS-1:0] first_job=has_depth?0:after_depth;
-    wire [JOB_BITS-1:0] next_job=(job==0)?after_depth:last_color_job?after_colors:
+    wire [3:0] after_colors=textured?4:JOB_END;
+    wire [3:0] after_depth=corner_colors?1:after_colors;
+    wire [3:0] first_job=has_depth?0:after_depth;
+    wire [3:0] next_job=(job==0)?after_depth:last_color_job?after_colors:
         (job==3)?7:(job==6)?JOB_END:job+1'b1;
-    task automatic start_job(input [JOB_BITS-1:0] n);
+    task automatic start_job(input [3:0] n);
         begin
             job<=n; step<=0;
             phase<=(n==JOB_END)?P_DRAIN:((n==0?!textured:(n<4||n==7))?P_CORNER:P_PLANE);

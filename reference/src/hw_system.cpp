@@ -18,7 +18,7 @@ namespace nano_gpu::hw {
 namespace {
 
 // The shared reader has two actual SDPB banks, striped low/high16. Incoming
-// slot words are clocked into RAM and the already allocated 100-byte decoded
+// slot words are clocked into RAM and the already allocated 104-byte decoded
 // field registers on the same edge. Consecutive synchronous slot reads overlap
 // capture of the previous word. Typed decoders only interpret established
 // registers; diagnostic READ_MEMORY replies stream out of RAM instead.
@@ -404,7 +404,7 @@ struct SystemModel::Impl {
         std::array<std::uint8_t, 64> bytes{};
         bytes[0] = protocol_major; bytes[1] = protocol_minor; bytes[2] = 8; bytes[3] = 32;
         put(bytes, 4, memory_bytes); put(bytes, 8, heap_base);
-        put(bytes, 12, maximum_packet_payload); put(bytes, 16, maximum_record_bytes);
+        put(bytes, 12, maximum_packet_payload); put(bytes, 16, maximum_record_bytes - 4); // without the effects word, as the RTL
         put(bytes, 20, maximum_pass_references); put(bytes, 24, configuration.memory.core_hz);
         put(bytes, 28, configuration.host.clock_divider); put(bytes, 32, configuration.scanout.pixel_divider);
         put(bytes, 36, configuration.host.rx_fifo_capacity); put(bytes, 40, configuration.host.command_fifo_capacity);

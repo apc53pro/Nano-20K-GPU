@@ -42,10 +42,19 @@ struct Color {
 Color expand_rgb565(std::uint16_t value);
 std::uint16_t pack_rgb565(Color color);
 Color modulate(Color texture, Color color);
+// round((texture*color + added*amount) / 255) per channel, saturated at 255.
+Color modulate_add(Color texture, Color color, Color added, std::uint8_t amount);
 
 enum class AddressMode { Clamp, Repeat };
 enum class DepthFunc { Less, LessEqual, Always };
 enum class ShadeMode { Flat, Gouraud, TextureReplace, TextureFlatModulate, TextureGouraudModulate };
+// How a finished pixel combines with the stored one, per RGB565 channel:
+//   min(channel maximum, (new*A + old*B + 128) >> 8), with
+//   Opacity A=16*opacity B=256-A; Additive A=16*opacity B=256;
+//   Darken A=0 B=new channel expanded to 8 bits plus its top bit.
+enum class Blend { Replace, Opacity, Additive, Darken };
+constexpr unsigned opacity_max = 16;
+std::uint16_t blend_rgb565(std::uint16_t stored, std::uint16_t incoming, Blend blend, unsigned opacity);
 enum class LoadOp { Load, Clear };
 // Discard leaves the external depth attachment unchanged and invalid.
 enum class StoreOp { Store, Discard };
@@ -85,7 +94,13 @@ struct RenderState {
     AddressMode address_u = AddressMode::Clamp;
     AddressMode address_v = AddressMode::Clamp;
     std::optional<std::uint16_t> color_key;
+    Blend blend = Blend::Replace;
+    unsigned opacity = opacity_max; // 0..16; Opacity and Additive only.
+    // TextureGouraudModulate only: each corner carries how much of this color
+    // to add (ScreenVertex::added), before blending. Black adds nothing.
+    Color added_color{0, 0, 0};
 };
+bool adds_color(const RenderState& state);
 RenderState overlay_state(Color color = {});
 
 struct ScreenVertex {
@@ -98,6 +113,7 @@ struct ScreenVertex {
     long double r = 255;
     long double g = 255;
     long double b = 255;
+    long double added = 0; // 0..255 of RenderState::added_color.
 };
 
 struct ClipVertex {
@@ -110,6 +126,7 @@ struct ClipVertex {
     long double r = 255;
     long double g = 255;
     long double b = 255;
+    long double added = 0; // 0..255 of RenderState::added_color.
 };
 
 struct Plane {
@@ -132,6 +149,7 @@ struct TriangleSource {
     // Untextured triangles: one value per corner.
     std::array<std::uint32_t, 3> depth{};     // D24 code * 256
     std::array<Color, 3> colors{};
+    std::array<std::uint8_t, 3> added{};      // Amount of the added color.
     // Textured triangles: `seed` is the value at the third corner, the steps
     // are per pixel. The depth seed is D24 * 256 and its steps are Q16 codes;
     // every other value must be representable (see scaled_value).
@@ -144,7 +162,7 @@ struct Triangle {
     std::array<Edge, 3> edges{};
     Bounds bounds{};              // Also defines the immutable plane anchor.
     RenderState state{};
-    Plane z{}, r{}, g{}, b{}, q{}, u{}, v{};
+    Plane z{}, r{}, g{}, b{}, q{}, u{}, v{}, added{};
     TriangleSource source{};
 };
 struct Rect {
